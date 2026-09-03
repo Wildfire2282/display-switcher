@@ -19,3 +19,4 @@ tray-icon = "0.19"
 winreg = "0.55"
 # 结构化错误（失败必须可见、可展示）
 thiserror = "2"
+anyhow = "1"

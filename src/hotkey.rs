@@ -77,6 +77,10 @@ pub fn report_hotkey_error(err: &HotkeyError) {
     show_error(w!("display-switcher"), &err.to_string());
 }
 
+pub fn report_startup_error(text: &str) {
+    show_error(w!("display-switcher"), text);
+}
+
 pub fn report_display_error(mode: DisplayMode, err: &DisplayError) {
     let what = match mode {
         DisplayMode::Only4K => "切换到 4K 显示器失败",

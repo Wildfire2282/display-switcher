@@ -1,18 +1,31 @@
 #![windows_subsystem = "windows"]
 
+mod autostart;
 mod display;
 mod hotkey;
+mod tray;
 
-use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+use tray_icon::menu::MenuEvent;
+use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, PostQuitMessage, WM_HOTKEY};
 
 fn main() {
     if let Err(err) = hotkey::register_all() {
         hotkey::report_hotkey_error(&err);
     }
 
+    // 托盘失败即退：无托盘的后台进程用户无法操作。
+    let _tray = match tray::Tray::new(autostart::is_enabled().unwrap_or(false)) {
+        Ok(t) => t,
+        Err(err) => {
+            hotkey::unregister_all();
+            hotkey::report_startup_error(&format!("托盘初始化失败：{err}"));
+            return;
+        }
+    };
+
     let mut msg = MSG::default();
     unsafe {
-        // 后台常驻：同一消息泵分发 WM_HOTKEY；Task 5 在此 poll 托盘菜单 channel。
+        // 单消息泵：WM_HOTKEY 分发 + 托盘菜单 channel 非阻塞 poll。
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_HOTKEY {
                 let id = msg.wParam.0 as i32;
@@ -20,6 +33,19 @@ fn main() {
                     && let Err(err) = display::switch_to(mode)
                 {
                     hotkey::report_display_error(mode, &err);
+                }
+            }
+            while let Ok(event) = MenuEvent::receiver().try_recv() {
+                let id = event.id().0.as_str();
+                if let Some(mode) = tray::mode_for_menu_id(id) {
+                    if let Err(err) = display::switch_to(mode) {
+                        hotkey::report_display_error(mode, &err);
+                    }
+                } else if id == tray::MENU_ID_AUTOSTART {
+                    // Task 6 接线：切换自启并回显勾选。
+                    let _ = autostart::toggle();
+                } else if id == tray::MENU_ID_QUIT {
+                    unsafe { PostQuitMessage(0) };
                 }
             }
         }

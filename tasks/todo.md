@@ -158,15 +158,16 @@
 **Description:** 收尾：embed-resource 打入 exe 图标并同步托盘图标，`cargo build --release` 验证单文件体积与无依赖运行（目标机双击即驻托盘），全量跑一遍热键×菜单×自启×退出自测清单，补 README（使用说明 + 冲突排查）。
 
 **Acceptance criteria:**
-- [ ] release 单 exe 体积合理，在无 Rust 环境的 Windows 上双击即驻托盘
-- [ ] exe 与托盘图标正确显示
-- [ Firm ] 自测清单全过：3 热键 × 3 菜单项 × 自启开关 × 退出
-- [ ] README 含快捷键表、开机自启说明、热键冲突排查
+- [x] release 单 exe 体积合理（390KB，`target/release/display-switcher.exe` 一次构建通过）
+- [ ] 在无 Rust 环境的 Windows 上双击即驻托盘（需真机验证，见下方统一自测）
+- [x] exe 与托盘图标正确显示（exe 图标经 embed-resource 打入 ID 1；托盘经 `Icon::from_resource(1)` 复用，失败回退纯色位图；图标图案已渲染预览确认）
+- [ ] 自测清单全过：3 热键 × 3 菜单项 × 自启开关 × 退出（需真机验证，见下方统一自测）
+- [x] README 含快捷键表、开机自启说明、热键冲突排查（含真机自测清单）
 
 **Verification:**
-- [ ] Tests pass: `cargo test`
-- [ ] Build succeeds: `cargo build --release`
-- [ ] Manual check: 按自测清单在目标机完整走一遍
+- [x] Tests pass: `cargo test`（11 passed）
+- [x] Build succeeds: `cargo build --release`（零告警，clippy 0 实质 lint，`cargo fmt --check` 通过）
+- [ ] Manual check: 按自测清单在目标机完整走一遍（留待你最终统一验证）
 
 **Dependencies:** Task 6
 

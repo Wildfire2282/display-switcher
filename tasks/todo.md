@@ -9,13 +9,13 @@
 **Description:** 新建 Rust 二进制工程，配好 Windows 后台常驻基础：`#![windows_subsystem = "windows"]`（无控制台窗口）、`windows` crate（Win32 热键/显示/托盘消息循环）、`tray-icon`（托盘）、`winreg`（自启注册表）；`main.rs` 先跑通最小消息循环常驻，后续任务往里挂能力。
 
 **Acceptance criteria:**
-- [ ] `cargo build` 在 Windows 上通过
-- [ ] 运行 exe 无控制台窗口弹出，进程常驻，后台可结束
-- [ ] 三个依赖在 Cargo.toml 就绪（windows、tray-icon、winreg）
+- [x] `cargo build` 在 Windows 上通过
+- [ ] 运行 exe 无控制台窗口弹出，进程常驻，后台可结束（需真机手动验证）
+- [x] 三个依赖在 Cargo.toml 就绪（windows、tray-icon、winreg）
 
 **Verification:**
-- [ ] Tests pass: `cargo test`（初始为空，通过即可）
-- [ ] Build succeeds: `cargo build`
+- [x] Tests pass: `cargo test`（初始为空，通过即可）
+- [x] Build succeeds: `cargo build`
 - [ ] Manual check: 双击 exe，无窗口、进程在任务管理器可见、可手动结束
 
 **Dependencies:** None

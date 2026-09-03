@@ -28,7 +28,7 @@ pub struct Tray {
     _item_4k: MenuItem,
     _item_2k: MenuItem,
     _item_extend: MenuItem,
-    _item_autostart: CheckMenuItem,
+    item_autostart: CheckMenuItem,
     _item_quit: MenuItem,
 }
 
@@ -69,9 +69,14 @@ impl Tray {
             _item_4k: item_4k,
             _item_2k: item_2k,
             _item_extend: item_extend,
-            _item_autostart: item_autostart,
+            item_autostart,
             _item_quit: item_quit,
         })
+    }
+
+    /// 自启切换后回显勾选状态。
+    pub fn set_autostart_checked(&self, checked: bool) {
+        self.item_autostart.set_checked(checked);
     }
 }
 

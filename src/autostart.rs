@@ -1,6 +1,11 @@
-//! 开机自启（Task 6 实现读写；Task 5 先给占位让主循环编译通过）。
+//! 开机自启：HKCU Run 注册表读写。
 
 use thiserror::Error;
+use winreg::RegKey;
+use winreg::enums::HKEY_CURRENT_USER;
+
+const RUN_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+const VALUE_NAME: &str = "DisplaySwitcher";
 
 #[derive(Debug, Error)]
 pub enum AutostartError {
@@ -10,10 +15,65 @@ pub enum AutostartError {
 
 pub type Result<T> = std::result::Result<T, AutostartError>;
 
-pub fn is_enabled() -> Result<bool> {
-    Ok(false)
+fn run_key() -> Result<RegKey> {
+    RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey(RUN_SUBKEY)
+        .map_err(|e| AutostartError::Registry(e.to_string()))
 }
 
+/// 当前 exe 的自启命令（带引号防空格路径）。
+fn autostart_command() -> Result<String> {
+    let exe = std::env::current_exe().map_err(|e| AutostartError::Registry(e.to_string()))?;
+    Ok(format!("\"{}\"", exe.display()))
+}
+
+pub fn is_enabled() -> Result<bool> {
+    let key = run_key()?;
+    match key.get_value::<String, _>(VALUE_NAME) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(AutostartError::Registry(e.to_string())),
+    }
+}
+
+pub fn set_enabled(enabled: bool) -> Result<()> {
+    if enabled {
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(RUN_SUBKEY)
+            .map_err(|e| AutostartError::Registry(e.to_string()))?;
+        key.set_value(VALUE_NAME, &autostart_command()?)
+            .map_err(|e| AutostartError::Registry(e.to_string()))
+    } else {
+        let key = run_key()?;
+        match key.delete_value(VALUE_NAME) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(AutostartError::Registry(e.to_string())),
+        }
+    }
+}
+
+/// 切换自启状态，返回切换后的状态（供菜单勾选回显）。
 pub fn toggle() -> Result<bool> {
-    Err(AutostartError::Registry("Task 6 未实现".to_string()))
+    let next = !is_enabled()?;
+    set_enabled(next)?;
+    Ok(next)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_key_constants_are_stable() {
+        assert!(RUN_SUBKEY.contains("CurrentVersion\\Run"));
+        assert_eq!(VALUE_NAME, "DisplaySwitcher");
+    }
+
+    #[test]
+    fn autostart_command_quotes_exe_path() {
+        let cmd = autostart_command().expect("当前 exe 路径必须可读");
+        assert!(cmd.starts_with('"') && cmd.ends_with('"'));
+        assert!(cmd.contains("display-switcher"));
+    }
 }

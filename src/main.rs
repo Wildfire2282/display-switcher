@@ -14,7 +14,7 @@ fn main() {
     }
 
     // 托盘失败即退：无托盘的后台进程用户无法操作。
-    let _tray = match tray::Tray::new(autostart::is_enabled().unwrap_or(false)) {
+    let tray = match tray::Tray::new(autostart::is_enabled().unwrap_or(false)) {
         Ok(t) => t,
         Err(err) => {
             hotkey::unregister_all();
@@ -42,8 +42,10 @@ fn main() {
                         hotkey::report_display_error(mode, &err);
                     }
                 } else if id == tray::MENU_ID_AUTOSTART {
-                    // Task 6 接线：切换自启并回显勾选。
-                    let _ = autostart::toggle();
+                    match autostart::toggle() {
+                        Ok(enabled) => tray.set_autostart_checked(enabled),
+                        Err(err) => hotkey::report_startup_error(&err.to_string()),
+                    }
                 } else if id == tray::MENU_ID_QUIT {
                     unsafe { PostQuitMessage(0) };
                 }

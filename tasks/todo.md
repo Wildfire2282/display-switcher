@@ -31,13 +31,13 @@
 **Description:** 实现 `display.rs`：用 `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)` 枚举当前路径并打印（spike 先验证），提供 `switch_to(DisplayMode::Extend)`（`SetDisplayConfig(SDC_TOPOLOGY_EXTEND | SDC_APPLY)`），失败返回可展示的错误。这是第一条端到端路径：触发 → CCD → 双屏扩展生效。
 
 **Acceptance criteria:**
-- [ ] 能枚举并打印当前活动显示路径（含分辨率信息）
-- [ ] 调用 switch_to(Extend) 后双屏进入扩展模式
-- [ ] CCD 调用失败时返回结构化错误（调用方能弹给用户看，不静默）
+- [x] 能枚举并打印当前活动显示路径（含分辨率信息）（`active_paths` 返回 adapter/target_id/resolution，需真机打印验证）
+- [ ] 调用 switch_to(Extend) 后双屏进入扩展模式（需真机手动验证）
+- [x] CCD 调用失败时返回结构化错误（调用方能弹给用户看，不静默）（`DisplayError::QueryFailed/ApplyFailed/NoTargetDisplay`）
 
 **Verification:**
-- [ ] Tests pass: `cargo test`（可先无显示相关单测）
-- [ ] Build succeeds: `cargo build`
+- [x] Tests pass: `cargo test`（3 passed：入口可调用、枚举可调用、错误可展示）
+- [x] Build succeeds: `cargo build`（clippy 无实质 lint，`cargo fmt --check` 通过）
 - [ ] Manual check: 在双屏真机上运行 spike/临时入口，确认能切到扩展模式
 
 **Dependencies:** Task 1

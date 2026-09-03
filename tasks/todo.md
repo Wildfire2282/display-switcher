@@ -83,14 +83,14 @@
 **Description:** 在 `display.rs` 补全 `switch_to(Only4K/Only2K)`：用 `QDC_ALL_PATHS` 枚举全部路径，按目标分辨率（4K=3840×2160，2K=2560×1440）选中目标路径，以自定义 path 数组（仅目标 ACTIVE）调用 `SetDisplayConfig`；找不到目标时报错不切屏；分辨率匹配抽成纯函数并加单测。
 
 **Acceptance criteria:**
-- [ ] Ctrl+Shift+Z 后仅 4K 显示器点亮；Ctrl+Shift+X 后仅 2K 点亮
-- [ ] 找不到对应分辨率显示器时弹错且不改变当前显示状态
-- [ ] 分辨率匹配纯函数有单测覆盖（含找不到、多个候选场景）
+- [ ] Ctrl+Shift+Z 后仅 4K 显示器点亮；Ctrl+Shift+X 后仅 2K 点亮（需真机手动验证，留待最终统一验证）
+- [x] 找不到对应分辨率显示器时弹错且不改变当前显示状态（`match_target` 返回 None → `NoTargetDisplay`，`SetDisplayConfig` 不被调用）
+- [x] 分辨率匹配纯函数有单测覆盖（含找不到、多个候选场景）（`match_target_picks_path_with_target_resolution` / `match_target_returns_none_when_missing`）
 
 **Verification:**
-- [ ] Tests pass: `cargo test`（含新增匹配单测）
-- [ ] Build succeeds: `cargo build`
-- [ ] Manual check: 三态（仅4K / 仅2K / 扩展）互相切换，单次切换黑屏恢复约 3 秒内
+- [x] Tests pass: `cargo test`（7 passed，含新增匹配单测）
+- [x] Build succeeds: `cargo build`（clippy 0 实质 lint，`cargo fmt --check` 通过）
+- [ ] Manual check: 三态（仅4K / 仅2K / 扩展）互相切换，单次切换黑屏恢复约 3 秒内（留待最终统一验证）
 
 **Dependencies:** Task 3
 

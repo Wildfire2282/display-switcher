@@ -49,6 +49,8 @@ pub fn register_all() -> Result<(), HotkeyError> {
         (HOTKEY_ID_2K, VK_X),
         (HOTKEY_ID_EXTEND, VK_C),
     ] {
+        // SAFETY: hwnd=None 将热键绑定到调用线程消息队列，与主循环 GetMessage
+        // 同线程；id/vk 均为模块内常量，无指针与资源转移。
         if unsafe { RegisterHotKey(None, id, modifiers(), vk) }.is_err() {
             // 回滚已注册项，避免半吊子状态。
             unregister_all();
@@ -62,12 +64,14 @@ pub fn register_all() -> Result<(), HotkeyError> {
 
 pub fn unregister_all() {
     for id in [HOTKEY_ID_4K, HOTKEY_ID_2K, HOTKEY_ID_EXTEND] {
+        // SAFETY: 与 register_all 配对注销同一线程热键；重复注销返回错误被忽略。
         let _ = unsafe { UnregisterHotKey(None, id) };
     }
 }
 
 fn show_error(title: PCWSTR, text: &str) {
     let text_w: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: text_w 以 NUL 结尾且在调用期间出借有效；MessageBoxW 同步返回。
     unsafe {
         MessageBoxW(None, PCWSTR(text_w.as_ptr()), title, MB_OK | MB_ICONERROR);
     }

@@ -7,10 +7,8 @@ edition = "2024"
 # Win32 热键 / 消息循环 / CCD 显示拓扑
 windows = { version = "0.61", features = [
     "Win32_Foundation",
-    "Win32_System_LibraryLoader",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_Graphics_Gdi",
     "Win32_Devices_Display",
 ] }
 # 托盘图标 + 右键菜单

@@ -24,6 +24,8 @@ fn main() {
     };
 
     let mut msg = MSG::default();
+    // SAFETY: GetMessageW 是线程消息队列的标准阻塞读取；msg 为栈上 MSG，
+    // 循环内仅读其 message/wParam，无指针逃逸与跨线程共享。
     unsafe {
         // 单消息泵：WM_HOTKEY 分发 + 托盘菜单 channel 非阻塞 poll。
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {

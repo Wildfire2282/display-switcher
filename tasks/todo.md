@@ -135,14 +135,14 @@
 **Description:** 实现 `autostart.rs`：`winreg` 读写 `HKCU\...\Run\DisplaySwitcher`，启动时读回显勾选状态，点菜单项切换 enable/disable 并即时更新勾选；“退出”项注销热键、移除托盘图标、彻底结束进程。
 
 **Acceptance criteria:**
-- [ ] 勾选后注册表 Run 键写入当前 exe 路径；取消后删除
-- [ ] 重启程序勾选状态与注册表一致
-- [ ] 点退出后进程彻底结束（任务管理器无残留），热键失效
+- [ ] 勾选后注册表 Run 键写入当前 exe 路径；取消后删除（需真机手动验证，留待最终统一验证）
+- [ ] 重启程序勾选状态与注册表一致（启动时 `is_enabled` 回显 + 切换后 `set_autostart_checked` 即时更新；需真机验证）
+- [ ] 点退出后进程彻底结束（任务管理器无残留），热键失效（`PostQuitMessage` 结束泵 + `unregister_all`；需真机验证）
 
 **Verification:**
-- [ ] Tests pass: `cargo test`（路径拼接等纯逻辑可单测）
-- [ ] Build succeeds: `cargo build`
-- [ ] Manual check: 勾选→重启电脑→程序自启；退出→进程消失
+- [x] Tests pass: `cargo test`（11 passed：Run 键常量、自启命令引号包裹 exe 路径）
+- [x] Build succeeds: `cargo build`（clippy 0 实质 lint，`cargo fmt --check` 通过）
+- [ ] Manual check: 勾选→重启电脑→程序自启；退出→进程消失（留待最终统一验证）
 
 **Dependencies:** Task 5
 

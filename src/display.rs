@@ -1,7 +1,8 @@
 use thiserror::Error;
 use windows::Win32::Devices::Display::{
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
-    SDC_APPLY, SDC_TOPOLOGY_EXTEND, SetDisplayConfig,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS,
+    QUERY_DISPLAY_CONFIG_FLAGS, QueryDisplayConfig, SDC_APPLY, SDC_TOPOLOGY_EXTEND,
+    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
 };
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, WIN32_ERROR};
 
@@ -12,6 +13,12 @@ pub enum DisplayMode {
     Only2K,
     Extend,
 }
+
+pub const TARGET_4K: (u32, u32) = (3840, 2160);
+pub const TARGET_2K: (u32, u32) = (2560, 1440);
+
+/// CCD path 的 ACTIVE 标志位（DISPLAYCONFIG_PATH_ACTIVE = 0x1）。
+const PATH_ACTIVE: u32 = 0x1;
 
 /// 所有显示失败都经此类型展示给用户，禁止静默吞错。
 #[derive(Debug, Error)]
@@ -29,11 +36,8 @@ pub type Result<T> = std::result::Result<T, DisplayError>;
 pub fn switch_to(mode: DisplayMode) -> Result<()> {
     match mode {
         DisplayMode::Extend => set_topology_extend(),
-        // Task 4 实现单屏拓扑；Task 2 只交付 Extend 路径。
-        DisplayMode::Only4K | DisplayMode::Only2K => Err(DisplayError::NoTargetDisplay {
-            width: 0,
-            height: 0,
-        }),
+        DisplayMode::Only4K => set_single_display(TARGET_4K.0, TARGET_4K.1),
+        DisplayMode::Only2K => set_single_display(TARGET_2K.0, TARGET_2K.1),
     }
 }
 
@@ -68,8 +72,72 @@ fn set_topology_extend() -> Result<()> {
     }
 }
 
+/// 仅点亮目标分辨率的显示器：全量枚举 → 纯函数选中目标 path → 单 path + 关联 mode 下发。
+fn set_single_display(width: u32, height: u32) -> Result<()> {
+    let (paths, modes) = query_paths(QDC_ALL_PATHS)?;
+    let summaries: Vec<PathSummary> = paths
+        .iter()
+        .filter_map(|p| {
+            let (w, h) = source_resolution(&modes, p)?;
+            Some(PathSummary {
+                adapter_low: p.targetInfo.adapterId.LowPart,
+                source_id: p.sourceInfo.id,
+                width: w,
+                height: h,
+            })
+        })
+        .collect();
+    let target = match_target(&summaries, width, height)
+        .ok_or(DisplayError::NoTargetDisplay { width, height })?;
+
+    let mut path = DISPLAYCONFIG_PATH_INFO::default();
+    let mut mode = DISPLAYCONFIG_MODE_INFO::default();
+    for p in &paths {
+        if p.targetInfo.adapterId.LowPart == target.adapter_low
+            && p.sourceInfo.id == target.source_id
+            && source_resolution(&modes, p) == Some((width, height))
+        {
+            path = *p;
+            path.flags |= PATH_ACTIVE;
+            let idx = unsafe { p.sourceInfo.Anonymous.modeInfoIdx } as usize;
+            if let Some(m) = modes.get(idx) {
+                mode = *m;
+            }
+            break;
+        }
+    }
+    let ret = unsafe {
+        SetDisplayConfig(
+            Some(std::slice::from_ref(&path)),
+            Some(std::slice::from_ref(&mode)),
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_APPLY,
+        )
+    };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(DisplayError::ApplyFailed(ret))
+    }
+}
+
+/// 可单测的 path 摘要：CCD 细节隔离在此，匹配逻辑只认分辨率。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PathSummary {
+    adapter_low: u32,
+    source_id: u32,
+    width: u32,
+    height: u32,
+}
+
+fn match_target(paths: &[PathSummary], width: u32, height: u32) -> Option<PathSummary> {
+    paths
+        .iter()
+        .find(|p| p.width == width && p.height == height)
+        .copied()
+}
+
 fn query_paths(
-    flags: windows::Win32::Devices::Display::QUERY_DISPLAY_CONFIG_FLAGS,
+    flags: QUERY_DISPLAY_CONFIG_FLAGS,
 ) -> Result<(Vec<DISPLAYCONFIG_PATH_INFO>, Vec<DISPLAYCONFIG_MODE_INFO>)> {
     unsafe {
         let mut num_paths: u32 = 0;
@@ -141,5 +209,55 @@ mod tests {
             height: 2160,
         };
         assert!(err.to_string().contains("3840"));
+    }
+
+    // 分辨率匹配纯函数：按目标分辨率选中 path。
+    #[test]
+    fn match_target_picks_path_with_target_resolution() {
+        let paths = vec![
+            PathSummary {
+                adapter_low: 1,
+                source_id: 0,
+                width: 3840,
+                height: 2160,
+            },
+            PathSummary {
+                adapter_low: 2,
+                source_id: 0,
+                width: 2560,
+                height: 1440,
+            },
+        ];
+        assert_eq!(
+            match_target(&paths, 3840, 2160),
+            Some(PathSummary {
+                adapter_low: 1,
+                source_id: 0,
+                width: 3840,
+                height: 2160,
+            })
+        );
+        assert_eq!(
+            match_target(&paths, 2560, 1440),
+            Some(PathSummary {
+                adapter_low: 2,
+                source_id: 0,
+                width: 2560,
+                height: 1440,
+            })
+        );
+    }
+
+    // 找不到目标时返回 None（调用方转 NoTargetDisplay 且不切屏）。
+    #[test]
+    fn match_target_returns_none_when_missing() {
+        let paths = vec![PathSummary {
+            adapter_low: 1,
+            source_id: 0,
+            width: 2560,
+            height: 1440,
+        }];
+        assert_eq!(match_target(&paths, 3840, 2160), None);
+        assert_eq!(match_target(&[], 3840, 2160), None);
     }
 }

@@ -113,14 +113,14 @@
 **Description:** 实现 `tray.rs`：托盘图标 + 右键菜单五项——“切换到 4K 显示器 (Ctrl+Shift+Z)”“切换到 2K 显示器 (Ctrl+Shift+X)”“扩展双屏 (Ctrl+Shift+C)”、分隔线、“开机自启（勾选）”（Task 6 接线）、“退出”。菜单点击走与热键同一 `switch_to` 入口；菜单事件用 channel 在 GetMessage 循环中非阻塞 poll。
 
 **Acceptance criteria:**
-- [ ] 右键托盘出现五个菜单项，文案含对应快捷键提示
-- [ ] 点菜单项与按热键效果完全一致
-- [ ] 左键/右键行为正常，无菜单卡死（与热键循环共存）
+- [ ] 右键托盘出现五个菜单项，文案含对应快捷键提示（需真机手动验证，留待最终统一验证）
+- [x] 点菜单项与按热键效果完全一致（同泵分发到同一 `switch_to` 入口：`mode_for_menu_id` ↔ `mode_for_hotkey`）
+- [x] 左键/右键行为正常，无菜单卡死（与热键循环共存）（`with_menu_on_left_click(false)` 左键不弹菜单；菜单事件 `try_recv` 非阻塞 poll，不阻塞 GetMessage）
 
 **Verification:**
-- [ ] Tests pass: `cargo test`
-- [ ] Build succeeds: `cargo build`
-- [ ] Manual check: 逐项点菜单验证切换效果与热键一致
+- [x] Tests pass: `cargo test`（9 passed：菜单 ID→DisplayMode 映射、文案含快捷键提示）
+- [x] Build succeeds: `cargo build`（clippy 0 实质 lint，`cargo fmt --check` 通过）
+- [ ] Manual check: 逐项点菜单验证切换效果与热键一致（留待最终统一验证）
 
 **Dependencies:** Task 4
 

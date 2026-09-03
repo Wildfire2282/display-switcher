@@ -47,7 +47,7 @@ fn main() {
                         Err(err) => hotkey::report_startup_error(&err.to_string()),
                     }
                 } else if id == tray::MENU_ID_QUIT {
-                    unsafe { PostQuitMessage(0) };
+                    PostQuitMessage(0);
                 }
             }
         }

@@ -55,9 +55,11 @@ impl Tray {
             &item_quit,
         ])?;
 
-        // Task 7 换正式 .ico；Task 5 先用内嵌纯色位图保证托盘可见。
-        let rgba = vec![30u8; 32 * 32 * 4];
-        let icon = Icon::from_rgba(rgba, 32, 32)?;
+        // 托盘图标复用 exe 内嵌资源（build.rs 打入的 ID 1 图标）。
+        let icon = Icon::from_resource(1, None).or_else(|_| {
+            let rgba = vec![30u8; 32 * 32 * 4];
+            Icon::from_rgba(rgba, 32, 32)
+        })?;
         let tray_icon = TrayIconBuilder::new()
             .with_icon(icon)
             .with_tooltip("display-switcher")

@@ -41,7 +41,8 @@ pub fn switch_to(mode: DisplayMode) -> Result<()> {
     }
 }
 
-/// 当前活动的显示路径（spike/诊断用，打印分辨率信息）。
+/// 当前活动的显示路径（诊断用，打印分辨率信息；保留给排障入口用）。
+#[allow(dead_code)]
 pub fn active_paths() -> Result<Vec<ActivePath>> {
     let (paths, modes) = query_paths(QDC_ONLY_ACTIVE_PATHS)?;
     Ok(paths
@@ -55,6 +56,7 @@ pub fn active_paths() -> Result<Vec<ActivePath>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct ActivePath {
     pub adapter: u32,
     pub target_id: u32,

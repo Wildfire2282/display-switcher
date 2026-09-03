@@ -20,3 +20,6 @@ winreg = "0.55"
 # 结构化错误（失败必须可见、可展示）
 thiserror = "2"
 anyhow = "1"
+
+[build-dependencies]
+embed-resource = "3"

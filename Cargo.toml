@@ -16,3 +16,5 @@ windows = { version = "0.61", features = [
 tray-icon = "0.19"
 # 开机自启：HKCU Run 注册表
 winreg = "0.55"
+# 结构化错误（失败必须可见、可展示）
+thiserror = "2"

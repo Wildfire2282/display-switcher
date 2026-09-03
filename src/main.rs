@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod display;
+
 use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG};
 
 fn main() {

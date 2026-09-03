@@ -61,14 +61,14 @@
 **Description:** 实现 `hotkey.rs`：`RegisterHotKey` 注册 Ctrl+Shift+Z（ID→Only4K）、Ctrl+Shift+X（ID→Only2K）、Ctrl+Shift+C（ID→Extend），与托盘共用同一 `GetMessage` 循环分发到 `switch_to`；任一注册失败（被占用）立即弹可见报错说明哪个热键失败。
 
 **Acceptance criteria:**
-- [ ] 三组热键注册成功（未被占用时）
-- [ ] 按下热键触发对应 `switch_to`（Only4K 即使 Task 4 未完成也应有分发日志/占位行为）
-- [ ] 热键被占用时用户能看到明确报错（哪个组合失败），程序不崩溃
+- [ ] 三组热键注册成功（未被占用时）（需真机手动验证）
+- [x] 按下热键触发对应 `switch_to`（WM_HOTKEY → mode_for_hotkey → switch_to 分发已接通；Only4K/Only2K 当前返回占位错误并弹框，Task 4 实现真正切换）
+- [x] 热键被占用时用户能看到明确报错（哪个组合失败），程序不崩溃（`register_all` 失败回滚 + MessageBox 明示组合，进程继续常驻）
 
 **Verification:**
-- [ ] Tests pass: `cargo test`
-- [ ] Build succeeds: `cargo build`
-- [ ] Manual check: 真机上逐一按三组热键，观察对应动作/报错
+- [x] Tests pass: `cargo test`（5 passed：热键 ID→DisplayMode 映射、组合文案）
+- [x] Build succeeds: `cargo build`（clippy 0 实质 lint，`cargo fmt --check` 通过）
+- [ ] Manual check: 真机上逐一按三组热键，观察对应动作/报错（留待最终统一验证）
 
 **Dependencies:** Task 2
 

@@ -2,7 +2,9 @@
 name = "display-switcher"
 version = "0.1.0"
 edition = "2024"
-
+description = "Lightweight Windows tray tool to quickly switch between connected monitors and extended desktop."
+license = "MIT"
+readme = "README.md"
 [dependencies]
 # Win32 热键 / 消息循环 / CCD 显示拓扑
 windows = { version = "0.61", features = [
@@ -10,6 +12,9 @@ windows = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Devices_Display",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_UI_HiDpi",
 ] }
 # 托盘图标 + 右键菜单
 tray-icon = "0.19"
@@ -21,3 +26,10 @@ anyhow = "1"
 
 [build-dependencies]
 embed-resource = "3"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

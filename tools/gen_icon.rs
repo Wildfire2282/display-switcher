@@ -1,85 +1,115 @@
-// 生成 assets/icon.ico：32x32 显示器造型（深色底 + 青色屏幕 + 支架）。
+// 生成 assets/icon.ico：高分屏适配多尺寸（16x16, 24x24, 32x32, 48x48）显示器造型 ICO。
 // 用法：rustc --edition 2021 tools/gen_icon.rs -o /tmp/gen_icon && /tmp/gen_icon
-// 不引入 ico 编解码依赖，手写 BMP 内嵌 ICO（32bpp，无压缩，tray-icon 可读）。
 use std::fs::File;
 use std::io::Write;
 
-const W: usize = 32;
-const H: usize = 32;
-
-fn main() -> std::io::Result<()> {
-    // BGRA 像素：底透明。
-    let mut px = vec![0u8; W * H * 4];
+fn render_icon(size: usize) -> (u8, u8, Vec<u8>) {
+    let w = size;
+    let h = size;
+    let mut px = vec![0u8; w * h * 4];
     let set = |px: &mut [u8], x: usize, y: usize, b: u8, g: u8, r: u8, a: u8| {
-        if x < W && y < H {
-            let i = (y * W + x) * 4;
+        if x < w && y < h {
+            let i = (y * w + x) * 4;
             px[i] = b;
             px[i + 1] = g;
             px[i + 2] = r;
             px[i + 3] = a;
         }
     };
-    // 屏幕边框：x 5..27, y 6..22，深灰。
-    for x in 5..27 {
-        for y in 6..22 {
-            set(&mut px, x, y, 0x33, 0x33, 0x33, 0xFF);
+
+    let f = size as f32 / 32.0;
+    let x1 = (4.0 * f).round() as usize;
+    let x2 = (28.0 * f).round() as usize;
+    let y1 = (4.0 * f).round() as usize;
+    let y2 = (21.0 * f).round() as usize;
+    for x in x1..x2 {
+        for y in y1..y2 {
+            set(&mut px, x, y, 0x22, 0x22, 0x22, 0xFF);
         }
     }
-    // 屏幕内容：x 7..25, y 8..20，青色渐变。
-    for x in 7..25 {
-        for y in 8..20 {
-            let t = ((x + y) as u8).wrapping_mul(7);
+
+    let sx1 = (6.0 * f).round() as usize;
+    let sx2 = (26.0 * f).round() as usize;
+    let sy1 = (6.0 * f).round() as usize;
+    let sy2 = (19.0 * f).round() as usize;
+    for x in sx1..sx2 {
+        for y in sy1..sy2 {
+            let t = ((x + y) * 7) as u8;
             set(&mut px, x, y, 0xCC, (0x60 + t / 3).min(0xFF), 0x20, 0xFF);
         }
     }
-    // 支架：x 14..18, y 22..26；底座：x 10..22, y 26..28。
-    for x in 14..18 {
-        for y in 22..26 {
-            set(&mut px, x, y, 0x55, 0x55, 0x55, 0xFF);
-        }
-    }
-    for x in 10..22 {
-        for y in 26..28 {
+
+    let nx1 = (14.0 * f).round() as usize;
+    let nx2 = (18.0 * f).round() as usize;
+    let ny1 = (21.0 * f).round() as usize;
+    let ny2 = (26.0 * f).round() as usize;
+    for x in nx1..nx2 {
+        for y in ny1..ny2 {
             set(&mut px, x, y, 0x55, 0x55, 0x55, 0xFF);
         }
     }
 
-    // ICO 文件头（单张 1bpp 蒙版 + 32bpp XOR 位图，BMP 头）。
-    let row_stride = W * 4;
-    let xor_size = (row_stride * H) as u32;
-    let mask_row = ((W + 31) / 32) * 4;
-    let mask_size = (mask_row * H) as u32;
-    // 蒙版：全 0（全不透明处由 alpha 决定；透明像素 alpha=0 但 AND=0 会显示黑底——
-    // Windows 会结合 alpha，这里置全 0 并依赖 32bpp alpha）。
+    let bx1 = (10.0 * f).round() as usize;
+    let bx2 = (22.0 * f).round() as usize;
+    let by1 = (26.0 * f).round() as usize;
+    let by2 = (28.0 * f).round() as usize;
+    for x in bx1..bx2 {
+        for y in by1..by2 {
+            set(&mut px, x, y, 0x66, 0x66, 0x66, 0xFF);
+        }
+    }
+
+    let row_stride = w * 4;
+    let xor_size = (row_stride * h) as u32;
+    let mask_row = ((w + 31) / 32) * 4;
+    let mask_size = (mask_row * h) as u32;
     let mask = vec![0u8; mask_size as usize];
-    let bmp_size = 40 + xor_size + mask_size;
+
+    let mut img_data = Vec::new();
+    img_data.extend_from_slice(&40u32.to_le_bytes()); // biSize
+    img_data.extend_from_slice(&(w as i32).to_le_bytes()); // biWidth
+    img_data.extend_from_slice(&((h * 2) as i32).to_le_bytes()); // biHeight
+    img_data.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+    img_data.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+    img_data.extend_from_slice(&0u32.to_le_bytes()); // biCompression (BI_RGB)
+    img_data.extend_from_slice(&xor_size.to_le_bytes()); // biSizeImage
+    img_data.extend_from_slice(&0i32.to_le_bytes());
+    img_data.extend_from_slice(&0i32.to_le_bytes());
+    img_data.extend_from_slice(&0u32.to_le_bytes());
+    img_data.extend_from_slice(&0u32.to_le_bytes());
+
+    for y in (0..h).rev() {
+        img_data.extend_from_slice(&px[y * row_stride..(y + 1) * row_stride]);
+    }
+    img_data.extend_from_slice(&mask);
+
+    (w as u8, h as u8, img_data)
+}
+
+fn main() -> std::io::Result<()> {
+    let sizes = [16, 24, 32, 48];
+    let images: Vec<_> = sizes.into_iter().map(render_icon).collect();
 
     let mut f = File::create("assets/icon.ico")?;
-    // ICONDIR
-    f.write_all(&[0, 0, 1, 0, 1, 0])?;
-    // ICONDIRENTRY: 32x32, 0 色，1 平面，32bpp，总大小，偏移 6+16=22。
-    let entry_size = (bmp_size).to_le_bytes();
-    let offset = (6u32 + 16).to_le_bytes();
-    f.write_all(&[32, 32, 0, 0, 1, 0, 32, 0])?;
-    f.write_all(&entry_size)?;
-    f.write_all(&offset)?;
-    // BITMAPINFOHEADER: 高 = 2*H（含蒙版）。
-    f.write_all(&40u32.to_le_bytes())?;
-    f.write_all(&(W as i32).to_le_bytes())?;
-    f.write_all(&((H * 2) as i32).to_le_bytes())?;
+    // ICONDIR: idReserved=0, idType=1, idCount=images.len()
+    f.write_all(&0u16.to_le_bytes())?;
     f.write_all(&1u16.to_le_bytes())?;
-    f.write_all(&32u16.to_le_bytes())?;
-    f.write_all(&0u32.to_le_bytes())?; // BI_RGB
-    f.write_all(&xor_size.to_le_bytes())?;
-    f.write_all(&0i32.to_le_bytes())?;
-    f.write_all(&0i32.to_le_bytes())?;
-    f.write_all(&0u32.to_le_bytes())?;
-    f.write_all(&0u32.to_le_bytes())?;
-    // XOR 位图：BMP 自底向上，逐行翻转。
-    for y in (0..H).rev() {
-        f.write_all(&px[y * row_stride..(y + 1) * row_stride])?;
+    f.write_all(&(images.len() as u16).to_le_bytes())?;
+
+    let mut offset = 6 + 16 * images.len() as u32;
+    for (w, h, data) in &images {
+        f.write_all(&[*w, *h, 0, 0])?; // bWidth, bHeight, bColorCount, bReserved
+        f.write_all(&1u16.to_le_bytes())?; // wPlanes
+        f.write_all(&32u16.to_le_bytes())?; // wBitCount
+        f.write_all(&(data.len() as u32).to_le_bytes())?; // dwBytesInRes
+        f.write_all(&offset.to_le_bytes())?; // dwImageOffset
+        offset += data.len() as u32;
     }
-    f.write_all(&mask)?;
-    println!("assets/icon.ico written ({} bytes)", 6 + 16 + bmp_size);
+
+    for (_, _, data) in &images {
+        f.write_all(data)?;
+    }
+
+    println!("assets/icon.ico generated with sizes: {:?}", sizes);
     Ok(())
 }

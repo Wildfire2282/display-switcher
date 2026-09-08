@@ -2,20 +2,20 @@
 
 ## Objective
 
-为双显示器（1 台 4K + 1 台 2K）Windows 用户提供一个 Rust 单文件后台工具，通过全局快捷键或托盘右键菜单在三种显示拓扑之间快速切换，无主窗口、开机可自启。
+为 Windows 多显示器用户提供一个 Rust 单文件后台工具，自动枚举接入的所有物理显示器，通过全局快捷键或托盘右键菜单在一键单屏点亮与扩展多屏之间快速切换，无主窗口、支持高分屏原生清晰度、开机可自启。
 
-目标用户：开发者本人，日常在 4K 单屏 / 2K 单屏 / 扩展双屏之间高频切换的 Windows 桌面用户。
+目标用户：日常在单屏专注 / 扩展多屏之间高频切换的 Windows 桌面用户。
 
 用户故事：
 
-- 作为用户，我按 Ctrl+Shift+Z，仅 4K 显示器点亮（single 拓扑），2K 熄灭，以便专注 4K 工作。
-- 作为用户，我按 Ctrl+Shift+X，仅 2K 显示器点亮（single 拓扑），4K 熄灭。
-- 作为用户，我按 Ctrl+Shift+C，双屏进入扩展模式，两台都亮。
-- 作为用户，我右键托盘图标，能看到上述三个动作（含快捷键提示），点击效果与热键一致。
+- 作为用户，我按 Ctrl+Shift+Z，仅第 1 台显示器点亮，其余屏幕熄灭，以便专注工作；若已在该屏幕则 0ms 静默返回，不重复闪屏黑屏。
+- 作为用户，我按 Ctrl+Shift+X，仅第 2 台显示器点亮，其余屏幕熄灭。
+- 作为用户，我按 Ctrl+Shift+C，所有显示器进入扩展多屏模式。
+- 作为用户，我右键托盘图标，能看到当前接入的所有物理显示器（带设备型号名、原生分辨率与刷新率），并能互斥单选切换。
+- 作为用户，我在 4K/2K 等不同 DPI 缩放屏幕下使用，托盘图标与菜单点对点清晰锐利。
 - 作为用户，我可在托盘菜单勾选开机自启，重启后工具自动驻留；点退出则彻底结束进程。
 
-成功外观：双击 exe 即驻托盘、无窗口弹出；三组热键与三个菜单项行为一致；切换成功静默无打扰，失败才弹可见报错。
-
+成功外观：双击 exe 即驻托盘、无窗口弹出；快捷键与菜单项行为一致且物理绑定恒定；切换成功静默无打扰，失败才置顶弹窗报错。
 ## Tech Stack
 
 - 语言：Rust（stable，单二进制 crate）
@@ -43,44 +43,43 @@ cargo fmt --check        # 格式检查
 
 ```
 display-switcher/
-  SPEC.md            → 本规格（唯一真相源）
-  Cargo.toml         → windows / tray-icon / winreg / embed-resource 依赖
-  build.rs           → embed-resource 打入 exe 图标
-  assets/icon.ico    → exe + 托盘图标
+  SPEC.md            → 本规格（架构与设计真相源）
+  Cargo.toml         → 依赖与 release profile 优化
+  build.rs           → embed-resource 打入多尺寸高清图标与 DPI Manifest
+  assets/
+    icon.ico         → 16/24/32/48 四级 Multi-DPI 图标
+    app.manifest     → PerMonitorV2 高分屏感知清单
+    app.rc           → 资源脚本
   src/
-    main.rs          → #![windows_subsystem] + 单 GetMessage 消息泵 + 分发
-    display.rs       → 显示枚举 + switch_to(Only4K/Only2K/Extend)，CCD 调用
-    hotkey.rs        → RegisterHotKey 注册与热键 ID → DisplayMode 映射
-    tray.rs          → 托盘图标 + 右键菜单（镜像三个动作 + 自启勾选 + 退出）
+    main.rs          → PerMonitorV2 初始化 + 单实例 Mutex + GetMessage 消息泵 + 硬件事件监听
+    display.rs       → 物理显示器枚举 + 稳定硬件排序 + switch_to_single/extend CCD 调用
+    hotkey.rs        → RegisterHotKey 注册与热键 ID 分发
+    tray.rs          → 托盘图标 + 动态互斥菜单（自适应显示器列表 + 实时 Tooltip）
     autostart.rs     → HKCU Run 读写 + 勾选状态回显
-  tasks/
-    plan.md          → 实现计划
-    todo.md          → 垂直切片任务清单
-  README.md          → 快捷键表 + 自启说明 + 热键冲突排查
+    dialog.rs        → 置顶前台 Win32 MessageBoxW 封装
+  tools/
+    gen_icon.rs      → Multi-DPI ICO 生成脚本
+  README.md          → 功能特性 + 快捷键表 + 自启说明 + 冲突排查
 ```
-
-`DisplayMode::{Only4K, Only2K, Extend}` 是唯一分发点：热键 ID 与菜单 ID 都映射到它。
-
 ## Code Style
 
-Rust 2021，`cargo fmt` 默认风格，`clippy -D warnings` 干净。错误一律显式传播、可展示给用户，CCD/热键失败禁止静默吞错。
+Rust 2024，`cargo fmt` 默认风格，`clippy -D warnings` 干净。错误一律显式传播、可展示给用户，CCD/热键失败禁止静默吞错。
 
 ```rust
-/// 切换显示拓扑：热键与托盘菜单的唯一入口。
-pub enum DisplayMode { Only4K, Only2K, Extend }
-
-pub fn switch_to(mode: DisplayMode) -> anyhow::Result<()> {
-    match mode {
-        DisplayMode::Extend => set_topology_extend()?,
-        DisplayMode::Only4K => set_single_display(TARGET_4K)?,
-        DisplayMode::Only2K => set_single_display(TARGET_2K)?,
-    }
-    Ok(())
+/// 物理接入的显示器信息
+pub struct ConnectedMonitor {
+    pub adapter_low: u32,
+    pub target_id: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_hz: u32,
+    pub is_active: bool,
 }
 
-// 分辨率匹配是纯函数，必须可单测：
-const TARGET_4K: (u32, u32) = (3840, 2160);
-const TARGET_2K: (u32, u32) = (2560, 1440);
+pub fn enumerate_monitors() -> Result<Vec<ConnectedMonitor>>;
+pub fn switch_to_single(target_id: u32) -> Result<()>;
+pub fn switch_to_extend() -> Result<()>;
 ```
 
 命名：模块全小写（display/hotkey/tray/autostart），类型 UpperCamelCase，函数 snake_case，常量 SCREAMING_SNAKE_CASE。中文注释仅解释“为什么”（如 CCD 选路原因），不复述代码行为。
@@ -100,9 +99,9 @@ const TARGET_2K: (u32, u32) = (2560, 1440);
 
 ## Success Criteria
 
-- [ ] `cargo build --release` 产出单 exe，无控制台窗口，双击即驻托盘。
-- [ ] Ctrl+Shift+Z → 仅 4K 亮；Ctrl+Shift+X → 仅 2K 亮；Ctrl+Shift+C → 扩展双屏亮。
-- [ ] 托盘右键菜单五项（3 切换 + 自启勾选 + 退出），点击与热键行为一致。
+- [ ] `cargo build --release` 产出单 exe，体积 ≤ 400KB，无控制台窗口，双击即驻托盘。
+- [ ] Ctrl+Shift+Z → 仅第 1 台屏幕亮；Ctrl+Shift+X → 仅第 2 台屏幕亮；Ctrl+Shift+C → 扩展多屏亮。
+- [ ] 托盘右键菜单自动枚举接入屏幕，当前激活状态唯一互斥勾选。
 - [ ] 自启勾选写入 HKCU Run 并在重启后生效；取消则删除；启动时勾选状态与注册表一致。
 - [ ] 退出后进程彻底结束，热键失效，任务管理器无残留。
 - [ ] 成功切换静默；任何失败（找不到显示器/热键被占/CCD 失败）都有明确可见报错。

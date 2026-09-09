@@ -1,0 +1,708 @@
+//! Tray context menu: fixed shape, ids, and in-place state sync.
+//!
+//! Shape (top-down): grayed title `{DisplayName} v{ver}` → separator →
+//! device group (grayed header + monitors) → separator → mode group
+//! (复制 + 拓展) → separator → fixed tail (Refresh Devices → autostart →
+//! language submenu → About → Exit last, no separators inside the tail).
+//! Empty device lists omit the header and the mode-group separator. Only
+//! `menu::id` constants and [`from_id`] live here; business meaning belongs
+//! to [`crate::app::Action`].
+
+use muda::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
+
+use crate::domain::{ConnectedMonitor, Topology};
+use crate::hotkey;
+use crate::platform::{
+    AutostartState,
+    locale::{Lang, LangMode},
+};
+use crate::ui::i18n::tr;
+use crate::ui::text::{MAX_LABEL_CHARS, truncate_label};
+
+/// Stable menu item ids; unknown ids follow the unknown-id path in `app`.
+pub mod id {
+    /// Grayed, non-clickable title.
+    pub const TITLE: &str = "title";
+    /// Prefix for per-monitor entries; the remainder is `{adapter_low}:{target_id}`.
+    pub const SINGLE_PREFIX: &str = "single:";
+    /// Manual refresh after the device group (sleep-resume fallback).
+    pub const REFRESH: &str = "refresh";
+    /// Extend across all monitors.
+    pub const EXTEND: &str = "extend";
+    /// Clone one image onto every monitor (Windows duplicate mode).
+    pub const DUPLICATE: &str = "duplicate";
+    /// Run-at-login toggle.
+    pub const AUTOSTART: &str = "autostart";
+    /// Grayed section header above the monitor list (disabled, never parsed).
+    pub const DEVICES_HEADER: &str = "devices_header";
+    /// Language submenu (frozen tail id, audio-switcher reference).
+    pub const LANGUAGE: &str = "language";
+    /// Follow the system language (session mode).
+    pub const LANG_SYSTEM: &str = "lang_system";
+    /// Lock Simplified Chinese for this session.
+    pub const LANG_ZH: &str = "lang_zh";
+    /// Lock English for this session.
+    pub const LANG_EN: &str = "lang_en";
+    /// Open the release homepage.
+    pub const ABOUT: &str = "about";
+    /// Exit the process (always last).
+    pub const EXIT: &str = "exit";
+
+    /// Build the per-monitor id for a CCD `(adapter, target)` key. Both parts
+    /// are encoded: two adapters may report the same target id, and matching
+    /// on the target alone can light the wrong monitor.
+    #[must_use]
+    pub fn single(adapter_low: u32, target_id: u32) -> String {
+        format!("{SINGLE_PREFIX}{adapter_low}:{target_id}")
+    }
+
+    /// Parse a per-monitor id back into its `(adapter, target)` key.
+    #[must_use]
+    pub fn parse_single(id_str: &str) -> Option<(u32, u32)> {
+        let rest = id_str.strip_prefix(SINGLE_PREFIX)?;
+        let (adapter, target) = rest.split_once(':')?;
+        Some((adapter.parse::<u32>().ok()?, target.parse::<u32>().ok()?))
+    }
+}
+
+/// Parsed menu identity; `app::Action` maps from this (ui owns no semantics).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MenuId {
+    /// Title row (non-clickable; clicks should not reach here).
+    Title,
+    /// Per-monitor entry with its CCD `(adapter, target)` key.
+    Single(u32, u32),
+    /// Manual refresh.
+    Refresh,
+    /// Extend toggle.
+    Extend,
+    /// Clone one image onto every monitor.
+    Duplicate,
+    /// Autostart toggle.
+    AutostartToggle,
+    /// Follow the system language.
+    LangSystem,
+    /// Lock Simplified Chinese.
+    LangZh,
+    /// Lock English.
+    LangEn,
+    /// About link.
+    About,
+    /// Exit.
+    Exit,
+}
+
+/// Parse a menu-event id; unknown ids yield `None` (see `app` unknown-id path).
+#[must_use]
+pub fn from_id(id_str: &str) -> Option<MenuId> {
+    if let Some((adapter, target)) = id::parse_single(id_str) {
+        return Some(MenuId::Single(adapter, target));
+    }
+    match id_str {
+        id::TITLE => Some(MenuId::Title),
+        id::REFRESH => Some(MenuId::Refresh),
+        id::EXTEND => Some(MenuId::Extend),
+        id::DUPLICATE => Some(MenuId::Duplicate),
+        id::AUTOSTART => Some(MenuId::AutostartToggle),
+        id::LANG_SYSTEM => Some(MenuId::LangSystem),
+        id::LANG_ZH => Some(MenuId::LangZh),
+        id::LANG_EN => Some(MenuId::LangEn),
+        id::ABOUT => Some(MenuId::About),
+        id::EXIT => Some(MenuId::Exit),
+        _ => None,
+    }
+}
+
+/// Title row text: `{DisplayName} v{ver}` from the single Cargo source.
+#[must_use]
+pub fn title_text() -> String {
+    format!("{} v{}", crate::TOOL_ID_PASCAL, env!("CARGO_PKG_VERSION"))
+}
+
+fn monitor_label(name: &str, hotkey_id: Option<i32>) -> String {
+    let short = truncate_label(name, MAX_LABEL_CHARS);
+    match hotkey_id {
+        Some(id) => format!("{short}\t{}", hotkey::describe_hotkey(id)),
+        None => short,
+    }
+}
+
+/// Handles keeping the menu alive plus the keys needed for in-place sync.
+pub struct MenuHandles {
+    /// The menu itself; must stay alive while the tray shows it.
+    pub menu: Menu,
+    monitor_keys: Vec<((u32, u32), String)>,
+    monitor_items: Vec<CheckMenuItem>,
+    extend_item: CheckMenuItem,
+    duplicate_item: CheckMenuItem,
+    autostart_item: CheckMenuItem,
+    /// Session language mode the checks were built for (change rebuilds).
+    lang_mode: LangMode,
+    /// Language labels were rendered in (baked at build; change rebuilds).
+    lang: Lang,
+    lang_system: CheckMenuItem,
+    lang_zh: CheckMenuItem,
+    lang_en: CheckMenuItem,
+}
+
+fn build_monitor_entries(
+    monitors: &[ConnectedMonitor],
+    topology: Topology,
+) -> Vec<((u32, u32), String, CheckMenuItem)> {
+    let single = topology == Topology::Single;
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let hotkey_id = match i {
+                0 => Some(hotkey::HOTKEY_ID_MONITOR_1),
+                1 => Some(hotkey::HOTKEY_ID_MONITOR_2),
+                _ => None,
+            };
+            let key = (m.adapter_low, m.target_id);
+            let item = CheckMenuItem::with_id(
+                id::single(key.0, key.1),
+                monitor_label(&m.name, hotkey_id),
+                true,
+                single && m.is_active,
+                None,
+            );
+            (key, m.name.clone(), item)
+        })
+        .collect()
+}
+
+/// Build the full fixed-shape menu for `monitors` + `autostart`, labels in
+/// `lang` (baked; a language/mode change must rebuild, see `sync_state`).
+/// Checks on the language submenu follow `mode`, never the effective `lang`;
+/// device/mode checks follow `topology`.
+#[must_use]
+pub fn build_menu(
+    monitors: &[ConnectedMonitor],
+    autostart: &AutostartState,
+    mode: LangMode,
+    lang: Lang,
+    topology: Topology,
+) -> MenuHandles {
+    let menu = Menu::new();
+
+    let title = MenuItem::with_id(id::TITLE, title_text(), false, None);
+    let _ = menu.append(&title);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    // Grayed section header; omitted when the list is empty (a CCD failure
+    // shows the bare tool state, same rule as audio-switcher's headers).
+    if !monitors.is_empty() {
+        let devices_header =
+            MenuItem::with_id(id::DEVICES_HEADER, tr("devices", lang), false, None);
+        let _ = menu.append(&devices_header);
+    }
+
+    let mut monitor_keys = Vec::with_capacity(monitors.len());
+    let mut monitor_items = Vec::with_capacity(monitors.len());
+    for (key, name, item) in build_monitor_entries(monitors, topology) {
+        let _ = menu.append(&item);
+        monitor_keys.push((key, name));
+        monitor_items.push(item);
+    }
+    // Mode group (Windows display modes): duplicate + extend stand apart
+    // from the per-monitor single-out entries. The separator is omitted
+    // with an empty device list so no double separator follows the title.
+    if !monitors.is_empty() {
+        let _ = menu.append(&PredefinedMenuItem::separator());
+    }
+    let duplicate_item = CheckMenuItem::with_id(
+        id::DUPLICATE,
+        tr("duplicate", lang),
+        monitors.len() >= 2,
+        topology == Topology::Duplicate,
+        None,
+    );
+    let _ = menu.append(&duplicate_item);
+    let extend_item = CheckMenuItem::with_id(
+        id::EXTEND,
+        format!(
+            "{}\t{}",
+            tr("extend", lang),
+            hotkey::describe_hotkey(hotkey::HOTKEY_ID_EXTEND)
+        ),
+        monitors.len() >= 2,
+        topology == Topology::Extend,
+        None,
+    );
+    let _ = menu.append(&extend_item);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let refresh = MenuItem::with_id(id::REFRESH, tr("refresh", lang), true, None);
+    let _ = menu.append(&refresh);
+    let (autostart_checked, autostart_enabled) = match autostart {
+        AutostartState::Enabled => (true, true),
+        AutostartState::Disabled => (false, true),
+        AutostartState::Unknown(_) => (false, false),
+    };
+    let autostart_item = CheckMenuItem::with_id(
+        id::AUTOSTART,
+        tr("autostart", lang),
+        autostart_enabled,
+        autostart_checked,
+        None,
+    );
+    let _ = menu.append(&autostart_item);
+    let lang_system = CheckMenuItem::with_id(
+        id::LANG_SYSTEM,
+        tr("system", lang),
+        true,
+        mode == LangMode::System,
+        None,
+    );
+    let lang_zh = CheckMenuItem::with_id(
+        id::LANG_ZH,
+        tr("chinese", lang),
+        true,
+        mode == LangMode::Zh,
+        None,
+    );
+    let lang_en = CheckMenuItem::with_id(
+        id::LANG_EN,
+        tr("english", lang),
+        true,
+        mode == LangMode::En,
+        None,
+    );
+    let lang_sub = Submenu::with_id_and_items(
+        id::LANGUAGE,
+        tr("language", lang),
+        true,
+        &[&lang_system, &lang_zh, &lang_en],
+    )
+    .expect("language submenu");
+    let _ = menu.append(&lang_sub);
+    let _ = menu.append(&PredefinedMenuItem::separator());
+    let about = MenuItem::with_id(id::ABOUT, tr("about", lang), true, None);
+    let _ = menu.append(&about);
+    let exit = MenuItem::with_id(id::EXIT, tr("exit", lang), true, None);
+    let _ = menu.append(&exit);
+
+    MenuHandles {
+        menu,
+        monitor_keys,
+        monitor_items,
+        duplicate_item,
+        extend_item,
+        autostart_item,
+        lang_mode: mode,
+        lang,
+        lang_system,
+        lang_zh,
+        lang_en,
+    }
+}
+
+impl MenuHandles {
+    /// Sync checks/labels in place; `true` means fully synced, `false` means
+    /// the device shape changed (add/remove/reorder/rename/language/mode) and
+    /// the caller must rebuild.
+    #[must_use]
+    pub fn sync_state(
+        &self,
+        monitors: &[ConnectedMonitor],
+        autostart: &AutostartState,
+        mode: LangMode,
+        lang: Lang,
+        topology: Topology,
+    ) -> bool {
+        // Labels bake at build time; a language or mode switch must rebuild.
+        if self.lang != lang || self.lang_mode != mode {
+            return false;
+        }
+        if monitors.len() != self.monitor_keys.len() {
+            return false;
+        }
+        for (key, m) in self.monitor_keys.iter().zip(monitors.iter()) {
+            if key.0 != (m.adapter_low, m.target_id) || key.1 != m.name {
+                return false;
+            }
+        }
+        let single = topology == Topology::Single;
+        for (item, m) in self.monitor_items.iter().zip(monitors.iter()) {
+            item.set_checked(single && m.is_active);
+        }
+        self.duplicate_item
+            .set_checked(topology == Topology::Duplicate);
+        self.duplicate_item.set_enabled(monitors.len() >= 2);
+        self.extend_item.set_checked(topology == Topology::Extend);
+        self.extend_item.set_enabled(monitors.len() >= 2);
+        match autostart {
+            AutostartState::Enabled => {
+                self.autostart_item.set_enabled(true);
+                self.autostart_item.set_checked(true);
+            }
+            AutostartState::Disabled => {
+                self.autostart_item.set_enabled(true);
+                self.autostart_item.set_checked(false);
+            }
+            AutostartState::Unknown(_) => {
+                self.autostart_item.set_enabled(false);
+                self.autostart_item.set_checked(false);
+            }
+        }
+        self.lang_system.set_checked(mode == LangMode::System);
+        self.lang_zh.set_checked(mode == LangMode::Zh);
+        self.lang_en.set_checked(mode == LangMode::En);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn monitors() -> Vec<ConnectedMonitor> {
+        vec![
+            ConnectedMonitor {
+                adapter_low: 1,
+                target_id: 1001,
+                name: "Display 1".to_string(),
+                width: 3840,
+                height: 2160,
+                refresh_hz: 60,
+                is_active: true,
+            },
+            ConnectedMonitor {
+                adapter_low: 1,
+                target_id: 1002,
+                name: "Display 2".to_string(),
+                width: 2560,
+                height: 1440,
+                refresh_hz: 60,
+                is_active: false,
+            },
+        ]
+    }
+
+    #[test]
+    fn from_id_round_trip() {
+        assert_eq!(from_id(&id::single(1, 1001)), Some(MenuId::Single(1, 1001)));
+        assert_eq!(from_id(id::REFRESH), Some(MenuId::Refresh));
+        assert_eq!(from_id(id::EXTEND), Some(MenuId::Extend));
+        assert_eq!(from_id(id::AUTOSTART), Some(MenuId::AutostartToggle));
+        assert_eq!(from_id(id::ABOUT), Some(MenuId::About));
+        assert_eq!(from_id(id::EXIT), Some(MenuId::Exit));
+        assert_eq!(from_id(id::TITLE), Some(MenuId::Title));
+        assert_eq!(from_id("unknown-id"), None);
+        assert_eq!(from_id("single:not-a-number"), None);
+        assert_eq!(from_id("single:1"), None);
+        assert_eq!(from_id("single:1:not-a-number"), None);
+    }
+
+    #[test]
+    fn title_carries_version() {
+        let title = title_text();
+        assert!(title.starts_with(crate::TOOL_ID_PASCAL), "{title}");
+        assert!(title.contains(env!("CARGO_PKG_VERSION")), "{title}");
+    }
+
+    #[test]
+    fn menu_has_fixed_shape() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let handles = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single,
+        );
+        let items = handles.menu.items();
+        // title + sep + header + 2 monitors + sep + duplicate + extend + sep +
+        // refresh + autostart + language + sep + about + exit
+        assert_eq!(items.len(), 15);
+    }
+
+    #[test]
+    fn menu_renders_chinese_labels_on_zh() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let handles = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::Zh,
+            Topology::Single,
+        );
+        assert!(handles.extend_item.text().starts_with("拓展"));
+        assert_eq!(handles.autostart_item.text(), "开机自启");
+        assert_eq!(handles.lang_system.text(), "跟随系统");
+        let en = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single,
+        );
+        assert!(en.extend_item.text().starts_with("Extend"));
+        assert_eq!(en.autostart_item.text(), "Run at startup");
+        assert_eq!(en.lang_system.text(), "Follow System");
+    }
+
+    #[test]
+    fn autostart_unknown_grays_toggle() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let handles = build_menu(
+            &monitors(),
+            &AutostartState::Unknown("denied".to_string()),
+            LangMode::System,
+            Lang::En,
+            Topology::Single,
+        );
+        assert!(!handles.autostart_item.is_enabled());
+        assert!(!handles.autostart_item.is_checked());
+    }
+
+    #[test]
+    fn sync_state_updates_checks_without_rebuild() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let handles = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single,
+        );
+        let mut extended = monitors();
+        for m in &mut extended {
+            m.is_active = true;
+        }
+        assert!(handles.sync_state(
+            &extended,
+            &AutostartState::Enabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Extend
+        ));
+        assert!(handles.extend_item.is_checked());
+        assert!(handles.autostart_item.is_checked());
+    }
+
+    #[test]
+    fn sync_state_requests_rebuild_on_shape_change() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let handles = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single,
+        );
+        let mut changed = monitors();
+        changed.pop();
+        assert!(!handles.sync_state(
+            &changed,
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single
+        ));
+        let mut renamed = monitors();
+        renamed[0].name = "Other".to_string();
+        assert!(!handles.sync_state(
+            &renamed,
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single
+        ));
+    }
+
+    #[test]
+    fn sync_state_requests_rebuild_on_language_change() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let handles = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single,
+        );
+        assert!(!handles.sync_state(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::Zh,
+            Topology::Single
+        ));
+        // A session-mode switch rebuilds even when labels stay put.
+        assert!(!handles.sync_state(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::En,
+            Lang::En,
+            Topology::Single
+        ));
+    }
+
+    #[test]
+    fn lang_ids_round_trip() {
+        assert_eq!(from_id(id::LANG_SYSTEM), Some(MenuId::LangSystem));
+        assert_eq!(from_id(id::LANG_ZH), Some(MenuId::LangZh));
+        assert_eq!(from_id(id::LANG_EN), Some(MenuId::LangEn));
+    }
+
+    #[test]
+    fn three_way_lang_group_checks_mode() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        for mode in [LangMode::System, LangMode::Zh, LangMode::En] {
+            let handles = build_menu(
+                &monitors(),
+                &AutostartState::Disabled,
+                mode,
+                mode.resolve(),
+                Topology::Single,
+            );
+            assert_eq!(handles.lang_system.is_checked(), mode == LangMode::System);
+            assert_eq!(handles.lang_zh.is_checked(), mode == LangMode::Zh);
+            assert_eq!(handles.lang_en.is_checked(), mode == LangMode::En);
+        }
+    }
+
+    #[test]
+    fn tail_group_order_is_fixed() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let handles = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single,
+        );
+        // Separators carry no stable id; the last five actionable items are
+        // the frozen tail: refresh → autostart → language → about → exit.
+        let actionable: Vec<String> = handles
+            .menu
+            .items()
+            .into_iter()
+            .filter_map(|kind| match kind {
+                muda::MenuItemKind::MenuItem(item) => Some(item.id().0.clone()),
+                muda::MenuItemKind::Check(item) => Some(item.id().0.clone()),
+                muda::MenuItemKind::Submenu(sub) => Some(sub.id().0.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(actionable.len() >= 5, "{actionable:?}");
+        assert_eq!(
+            actionable[actionable.len() - 5..],
+            [
+                id::REFRESH,
+                id::AUTOSTART,
+                id::LANGUAGE,
+                id::ABOUT,
+                id::EXIT,
+            ]
+            .map(str::to_string),
+        );
+    }
+
+    #[test]
+    fn device_header_shows_only_with_monitors() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let with = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::Zh,
+            Topology::Single,
+        );
+        let ids: Vec<String> = with
+            .menu
+            .items()
+            .into_iter()
+            .filter_map(|kind| match kind {
+                muda::MenuItemKind::MenuItem(item) => Some(item.id().0.clone()),
+                muda::MenuItemKind::Check(item) => Some(item.id().0.clone()),
+                muda::MenuItemKind::Submenu(sub) => Some(sub.id().0.clone()),
+                _ => None,
+            })
+            .collect();
+        let pos = ids
+            .iter()
+            .position(|item| item == id::DEVICES_HEADER)
+            .expect("header present above the list");
+        assert_eq!(ids[pos + 1], id::single(1, 1001));
+        let header_text = with.menu.items().into_iter().find_map(|kind| match kind {
+            muda::MenuItemKind::MenuItem(item) if item.id().0 == id::DEVICES_HEADER => {
+                Some(item.text())
+            }
+            _ => None,
+        });
+        assert_eq!(header_text.as_deref(), Some("显示设备"));
+        // Empty list (CCD failure): no bare header, no mode-group separator;
+        // title + sep + duplicate + extend + sep + refresh + autostart +
+        // language + sep + about + exit.
+        let empty = build_menu(
+            &[],
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::Zh,
+            Topology::Single,
+        );
+        assert_eq!(empty.menu.items().len(), 11);
+    }
+
+    #[test]
+    fn duplicate_id_maps() {
+        assert_eq!(from_id(id::DUPLICATE), Some(MenuId::Duplicate));
+    }
+
+    #[test]
+    fn mode_group_checks_topology() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        for (topology, dup, ext) in [
+            (Topology::Single, false, false),
+            (Topology::Duplicate, true, false),
+            (Topology::Extend, false, true),
+        ] {
+            let handles = build_menu(
+                &monitors(),
+                &AutostartState::Disabled,
+                LangMode::System,
+                Lang::En,
+                topology,
+            );
+            assert_eq!(handles.duplicate_item.is_checked(), dup, "{topology:?}");
+            assert_eq!(handles.extend_item.is_checked(), ext, "{topology:?}");
+        }
+    }
+
+    #[test]
+    fn mode_group_labels() {
+        use crate::domain::Topology;
+        use crate::platform::LangMode;
+        let zh = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::Zh,
+            Topology::Single,
+        );
+        assert!(zh.extend_item.text().starts_with("拓展"));
+        let dup_text = zh.menu.items().into_iter().find_map(|kind| match kind {
+            muda::MenuItemKind::Check(item) if item.id().0 == id::DUPLICATE => Some(item.text()),
+            _ => None,
+        });
+        assert_eq!(dup_text.as_deref(), Some("复制"));
+        let en = build_menu(
+            &monitors(),
+            &AutostartState::Disabled,
+            LangMode::System,
+            Lang::En,
+            Topology::Single,
+        );
+        assert!(en.extend_item.text().starts_with("Extend"));
+    }
+}

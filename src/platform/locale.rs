@@ -1,0 +1,173 @@
+//! System language detection for the bilingual UI.
+//!
+//! Stateless follow: resolved once at startup plus on `intl` setting changes
+//! (see `App`). There is no persisted lock — `Lang` only ever reflects the OS.
+//!
+//! Contract: `Lang` is a passive value type; `dialog`/`shell` may name it for
+//! translated copy but must never call back into locale functions (no listener
+//! coupling across `platform/*`).
+
+/// UI language: Simplified Chinese on Chinese systems, English otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    /// Simplified-Chinese locales.
+    Zh,
+    /// Everything else (Traditional-Chinese locales fall back here, recorded
+    /// in SPEC: untranslated).
+    En,
+}
+
+impl Lang {
+    /// Map a locale name (`"zh-CN"`, `"en-US"`) to a language. Pure and
+    /// branch-tested.
+    #[must_use]
+    pub fn for_locale(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("zh") {
+            let traditional = lower.contains("hant")
+                || ["-hk", "-tw", "-mo", "_hk", "_tw", "_mo"]
+                    .iter()
+                    .any(|suffix| lower.ends_with(suffix));
+            if traditional {
+                return Self::En;
+            }
+            return Self::Zh;
+        }
+        Self::En
+    }
+}
+
+/// Session language mode: follow-system default, explicit lock until exit.
+///
+/// Stateless tools persist nothing; the mode lives in `App` and only decides
+/// which [`Lang`] labels render in (scheme v8 fixed tail).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LangMode {
+    /// Follow the OS locale (startup + `intl` switches).
+    #[default]
+    System,
+    /// Locked Simplified Chinese for this session.
+    Zh,
+    /// Locked English for this session.
+    En,
+}
+
+impl LangMode {
+    /// Effective UI language: `System` re-reads the OS locale now, explicit
+    /// locks bypass it. Never panics.
+    #[must_use]
+    pub fn resolve(self) -> Lang {
+        match self {
+            Self::System => system_lang(),
+            Self::Zh => Lang::Zh,
+            Self::En => Lang::En,
+        }
+    }
+}
+
+/// Resolve the current OS language. Read failure (empty locale name) falls
+/// back to English and the caller logs; never panics.
+#[must_use]
+pub fn system_lang() -> Lang {
+    Lang::for_locale(&system_locale_name())
+}
+
+/// Read the user locale name (e.g. `"zh-CN"`, `"en-US"`).
+///
+/// Returns an empty string when the read fails; the caller falls back to
+/// English and logs. Never panics.
+#[must_use]
+pub(crate) fn system_locale_name() -> String {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::GetUserDefaultLocaleName;
+        // LOCALE_NAME_MAX_LENGTH (85) including the NUL.
+        let mut buf = [0u16; 85];
+        // SAFETY: buffer sized for the API contract, alive through the call.
+        let written = unsafe { GetUserDefaultLocaleName(&mut buf) };
+        if written <= 0 {
+            return String::new();
+        }
+        let len = (written as usize).min(buf.len());
+        let slice = &buf[..len];
+        let end = slice.iter().position(|&c| c == 0).unwrap_or(len);
+        String::from_utf16_lossy(&slice[..end])
+    }
+    #[cfg(not(windows))]
+    {
+        String::new()
+    }
+}
+
+/// Whether a `WM_SETTINGCHANGE` `lParam` announces a locale switch.
+///
+/// Compares the NUL-terminated wide section name case-sensitively (`"intl"`);
+/// any other section (or a null pointer) leaves the language alone.
+#[must_use]
+pub fn is_intl_change(lparam: windows::Win32::Foundation::LPARAM) -> bool {
+    #[cfg(not(windows))]
+    {
+        let _ = lparam;
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        if lparam.0 == 0 {
+            return false;
+        }
+        // SAFETY: the message pump guarantees a valid NUL-terminated section
+        // string while `WM_SETTINGCHANGE` is dispatched; the scan stops at the
+        // first NUL or after 64 units so a hostile pointer cannot run away.
+        let raw = unsafe { std::slice::from_raw_parts(lparam.0 as *const u16, 64) };
+        let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+        String::from_utf16_lossy(&raw[..end]) == "intl"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locale_mapping_branches() {
+        assert_eq!(Lang::for_locale("zh-CN"), Lang::Zh);
+        assert_eq!(Lang::for_locale("zh-SG"), Lang::Zh);
+        assert_eq!(Lang::for_locale("ZH-cn"), Lang::Zh);
+        // Traditional falls back to English (untranslated, see SPEC).
+        for name in ["zh-HK", "zh-TW", "zh-MO", "zh-Hant", "zh-Hant-HK"] {
+            assert_eq!(Lang::for_locale(name), Lang::En, "{name}");
+        }
+        assert_eq!(Lang::for_locale("en-US"), Lang::En);
+        assert_eq!(Lang::for_locale("ja-JP"), Lang::En);
+        assert_eq!(Lang::for_locale(""), Lang::En);
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn intl_section_matches_exactly() {
+        use windows::Win32::Foundation::LPARAM;
+        // Each case keeps its buffer alive in its own iteration; the pointer
+        // never outlives the Vec it points into.
+        for (text, expected) in [
+            ("intl", true),
+            ("ImmersiveColorSet", false),
+            ("INTL", false),
+            ("", false),
+        ] {
+            let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: buffer alive for this iteration; bounded NUL scan.
+            let lp = LPARAM(wide.as_ptr() as isize);
+            assert_eq!(is_intl_change(lp), expected, "{text}");
+        }
+        assert!(!is_intl_change(LPARAM(0)));
+    }
+
+    #[test]
+    fn session_mode_resolve() {
+        assert_eq!(LangMode::Zh.resolve(), Lang::Zh);
+        assert_eq!(LangMode::En.resolve(), Lang::En);
+        // System tracks the OS; on this machine it equals `system_lang()`.
+        assert_eq!(LangMode::System.resolve(), system_lang());
+        assert_eq!(LangMode::default(), LangMode::System);
+    }
+}

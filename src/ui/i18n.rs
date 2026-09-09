@@ -1,0 +1,79 @@
+//! UI copy in two languages: Simplified Chinese on Chinese systems, English
+//! everywhere else (stateless follow; see `platform::locale`).
+//!
+//! `tr` translates a menu/tooltip/dialog key for the given [`Lang`].
+
+use crate::platform::locale::Lang;
+
+/// Translate `key` for `lang`.
+///
+/// Unknown keys are returned verbatim, which keeps menus debuggable.
+#[must_use]
+pub fn tr(key: &str, lang: Lang) -> String {
+    let zh = lang == Lang::Zh;
+    match key {
+        "refresh" => pick(zh, "刷新设备列表", "Refresh Devices"),
+        "extend" => pick(zh, "拓展", "Extend"),
+        "duplicate" => pick(zh, "复制", "Duplicate"),
+        "autostart" => pick(zh, "开机自启", "Run at startup"),
+        "about" => pick(zh, "关于", "About"),
+        "exit" => pick(zh, "退出", "Exit"),
+        "extended" => pick(zh, "扩展", "Extended"),
+        "single_display" => pick(zh, "单屏显示", "Single display"),
+        "about_invalid" => pick(zh, "关于链接无效", "About link is invalid"),
+        "devices" => pick(zh, "显示设备", "Display Devices"),
+        "language" => pick(zh, "语言", "Language"),
+        "system" => pick(zh, "跟随系统", "Follow System"),
+        "chinese" => "中文".into(),
+        "english" => "English".into(),
+        _ => key.to_string(),
+    }
+}
+
+fn pick(zh: bool, zh_text: &str, en_text: &str) -> String {
+    (if zh { zh_text } else { en_text }).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_covers_menu_and_dialog_keys_in_both_languages() {
+        let keys = [
+            "refresh",
+            "extend",
+            "autostart",
+            "about",
+            "exit",
+            "extended",
+            "single_display",
+            "about_invalid",
+            "language",
+            "system",
+            "chinese",
+            "english",
+            "devices",
+            "duplicate",
+        ];
+        for key in keys {
+            let zh = tr(key, Lang::Zh);
+            let en = tr(key, Lang::En);
+            assert!(!zh.is_empty(), "{key}");
+            assert!(!en.is_empty(), "{key}");
+            assert_ne!(zh, key, "{key} must translate");
+            assert_ne!(en, key, "{key} must translate");
+        }
+        // Menu copy is genuinely bilingual, not an English echo.
+        assert_eq!(tr("refresh", Lang::Zh), "刷新设备列表");
+        assert_eq!(tr("exit", Lang::Zh), "退出");
+        assert_eq!(tr("refresh", Lang::En), "Refresh Devices");
+        assert_eq!(tr("devices", Lang::Zh), "显示设备");
+        assert_eq!(tr("devices", Lang::En), "Display Devices");
+    }
+
+    #[test]
+    fn unknown_keys_pass_through_verbatim() {
+        assert_eq!(tr("nope", Lang::Zh), "nope");
+    }
+}

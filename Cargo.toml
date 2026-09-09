@@ -1,0 +1,81 @@
+[package]
+name = "display-switcher"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Lightweight Windows tray tool to quickly switch between connected monitors and extended desktop."
+repository = "https://github.com/Wildfire2282/display-switcher"
+readme = "README.md"
+license = "MIT"
+keywords = ["tray", "windows", "display", "monitor"]
+categories = ["os::windows"]
+
+[lib]
+name = "display_switcher"
+path = "src/lib.rs"
+
+[dependencies]
+tray-icon = "0.24.2"
+muda = "0.19.3"
+single-instance = "0.3.3"
+auto-launch = "0.6.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+  "Win32_Foundation",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_Devices_Display",
+  "Win32_System_Threading",
+  # Used only by the legacy autostart-key migration cleanup (see platform::autostart).
+  "Win32_System_Registry",
+  # Used only by platform::shell::open_url (ShellExecuteW).
+  "Win32_UI_Shell",
+  # Used only by platform::locale::system_locale_name (GetUserDefaultLocaleName).
+  "Win32_Globalization",
+]
+
+[build-dependencies]
+embed-manifest = "1.4"
+winres = "0.1.12"
+
+[lints.rust]
+unexpected_cfgs = "warn"
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+correctness = { level = "deny", priority = 1 }
+suspicious = { level = "warn", priority = 1 }
+style = { level = "warn", priority = 1 }
+complexity = { level = "warn", priority = 1 }
+perf = { level = "warn", priority = 1 }
+pedantic = { level = "allow", priority = -1 }
+nursery = { level = "allow", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"
+incremental = false
+overflow-checks = true
+
+[profile.dev]
+overflow-checks = true
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.bench]
+inherits = "release"
+debug = true
+strip = false
+panic = "unwind"

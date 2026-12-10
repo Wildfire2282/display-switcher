@@ -10,17 +10,20 @@
 
 use muda::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::domain::{ConnectedMonitor, Topology};
+use crate::domain::{ConnectedMonitor, MonitorKey, Topology};
 use crate::hotkey;
 use crate::platform::{
     AutostartState,
     locale::{Lang, LangMode},
 };
-use crate::ui::i18n::tr;
+use crate::ui::UiState;
+use crate::ui::i18n::{Key, tr};
 use crate::ui::text::{MAX_LABEL_CHARS, truncate_label};
 
 /// Stable menu item ids; unknown ids follow the unknown-id path in `app`.
 pub mod id {
+    use crate::domain::MonitorKey;
+
     /// Grayed, non-clickable title.
     pub const TITLE: &str = "title";
     /// Prefix for per-monitor entries; the remainder is `{adapter_low}:{target_id}`.
@@ -52,16 +55,16 @@ pub mod id {
     /// are encoded: two adapters may report the same target id, and matching
     /// on the target alone can light the wrong monitor.
     #[must_use]
-    pub fn single(adapter_low: u32, target_id: u32) -> String {
-        format!("{SINGLE_PREFIX}{adapter_low}:{target_id}")
+    pub fn single(key: MonitorKey) -> String {
+        format!("{SINGLE_PREFIX}{}:{}", key.adapter_low, key.target_id)
     }
 
     /// Parse a per-monitor id back into its `(adapter, target)` key.
     #[must_use]
-    pub fn parse_single(id_str: &str) -> Option<(u32, u32)> {
+    pub fn parse_single(id_str: &str) -> Option<MonitorKey> {
         let rest = id_str.strip_prefix(SINGLE_PREFIX)?;
         let (adapter, target) = rest.split_once(':')?;
-        Some((adapter.parse::<u32>().ok()?, target.parse::<u32>().ok()?))
+        Some(MonitorKey::new(adapter.parse().ok()?, target.parse().ok()?))
     }
 }
 
@@ -71,7 +74,7 @@ pub enum MenuId {
     /// Title row (non-clickable; clicks should not reach here).
     Title,
     /// Per-monitor entry with its CCD `(adapter, target)` key.
-    Single(u32, u32),
+    Single(MonitorKey),
     /// Manual refresh.
     Refresh,
     /// Extend toggle.
@@ -95,8 +98,8 @@ pub enum MenuId {
 /// Parse a menu-event id; unknown ids yield `None` (see `app` unknown-id path).
 #[must_use]
 pub fn from_id(id_str: &str) -> Option<MenuId> {
-    if let Some((adapter, target)) = id::parse_single(id_str) {
-        return Some(MenuId::Single(adapter, target));
+    if let Some(key) = id::parse_single(id_str) {
+        return Some(MenuId::Single(key));
     }
     match id_str {
         id::TITLE => Some(MenuId::Title),
@@ -131,7 +134,7 @@ fn monitor_label(name: &str, hotkey_id: Option<i32>) -> String {
 pub struct MenuHandles {
     /// The menu itself; must stay alive while the tray shows it.
     pub menu: Menu,
-    monitor_keys: Vec<((u32, u32), String)>,
+    monitor_keys: Vec<(MonitorKey, String)>,
     monitor_items: Vec<CheckMenuItem>,
     extend_item: CheckMenuItem,
     duplicate_item: CheckMenuItem,
@@ -148,7 +151,7 @@ pub struct MenuHandles {
 fn build_monitor_entries(
     monitors: &[ConnectedMonitor],
     topology: Topology,
-) -> Vec<((u32, u32), String, CheckMenuItem)> {
+) -> Vec<(MonitorKey, String, CheckMenuItem)> {
     let single = topology == Topology::Single;
     monitors
         .iter()
@@ -159,9 +162,9 @@ fn build_monitor_entries(
                 1 => Some(hotkey::HOTKEY_ID_MONITOR_2),
                 _ => None,
             };
-            let key = (m.adapter_low, m.target_id);
+            let key = m.key;
             let item = CheckMenuItem::with_id(
-                id::single(key.0, key.1),
+                id::single(key),
                 monitor_label(&m.name, hotkey_id),
                 true,
                 single && m.is_active,
@@ -177,13 +180,14 @@ fn build_monitor_entries(
 /// Checks on the language submenu follow `mode`, never the effective `lang`;
 /// device/mode checks follow `topology`.
 #[must_use]
-pub fn build_menu(
-    monitors: &[ConnectedMonitor],
-    autostart: &AutostartState,
-    mode: LangMode,
-    lang: Lang,
-    topology: Topology,
-) -> MenuHandles {
+pub fn build_menu(state: UiState<'_>) -> MenuHandles {
+    let UiState {
+        monitors,
+        autostart,
+        lang_mode: mode,
+        lang,
+        topology,
+    } = state;
     let menu = Menu::new();
 
     let title = MenuItem::with_id(id::TITLE, title_text(), false, None);
@@ -193,7 +197,7 @@ pub fn build_menu(
     // shows the bare tool state).
     if !monitors.is_empty() {
         let devices_header =
-            MenuItem::with_id(id::DEVICES_HEADER, tr("devices", lang), false, None);
+            MenuItem::with_id(id::DEVICES_HEADER, tr(Key::Devices, lang), false, None);
         let _ = menu.append(&devices_header);
     }
 
@@ -212,7 +216,7 @@ pub fn build_menu(
     }
     let duplicate_item = CheckMenuItem::with_id(
         id::DUPLICATE,
-        tr("duplicate", lang),
+        tr(Key::Duplicate, lang),
         monitors.len() >= 2,
         topology == Topology::Duplicate,
         None,
@@ -222,7 +226,7 @@ pub fn build_menu(
         id::EXTEND,
         format!(
             "{}\t{}",
-            tr("extend", lang),
+            tr(Key::Extend, lang),
             hotkey::describe_hotkey(hotkey::HOTKEY_ID_EXTEND)
         ),
         monitors.len() >= 2,
@@ -231,7 +235,7 @@ pub fn build_menu(
     );
     let _ = menu.append(&extend_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let refresh = MenuItem::with_id(id::REFRESH, tr("refresh", lang), true, None);
+    let refresh = MenuItem::with_id(id::REFRESH, tr(Key::Refresh, lang), true, None);
     let _ = menu.append(&refresh);
     let (autostart_checked, autostart_enabled) = match autostart {
         AutostartState::Enabled => (true, true),
@@ -240,7 +244,7 @@ pub fn build_menu(
     };
     let autostart_item = CheckMenuItem::with_id(
         id::AUTOSTART,
-        tr("autostart", lang),
+        tr(Key::Autostart, lang),
         autostart_enabled,
         autostart_checked,
         None,
@@ -248,37 +252,37 @@ pub fn build_menu(
     let _ = menu.append(&autostart_item);
     let lang_system = CheckMenuItem::with_id(
         id::LANG_SYSTEM,
-        tr("system", lang),
+        tr(Key::System, lang),
         true,
         mode == LangMode::System,
         None,
     );
     let lang_zh = CheckMenuItem::with_id(
         id::LANG_ZH,
-        tr("chinese", lang),
+        tr(Key::Chinese, lang),
         true,
         mode == LangMode::Zh,
         None,
     );
     let lang_en = CheckMenuItem::with_id(
         id::LANG_EN,
-        tr("english", lang),
+        tr(Key::English, lang),
         true,
         mode == LangMode::En,
         None,
     );
     let lang_sub = Submenu::with_id_and_items(
         id::LANGUAGE,
-        tr("language", lang),
+        tr(Key::Language, lang),
         true,
         &[&lang_system, &lang_zh, &lang_en],
     )
     .expect("language submenu");
     let _ = menu.append(&lang_sub);
     let _ = menu.append(&PredefinedMenuItem::separator());
-    let about = MenuItem::with_id(id::ABOUT, tr("about", lang), true, None);
+    let about = MenuItem::with_id(id::ABOUT, tr(Key::About, lang), true, None);
     let _ = menu.append(&about);
-    let exit = MenuItem::with_id(id::EXIT, tr("exit", lang), true, None);
+    let exit = MenuItem::with_id(id::EXIT, tr(Key::Exit, lang), true, None);
     let _ = menu.append(&exit);
 
     MenuHandles {
@@ -301,14 +305,14 @@ impl MenuHandles {
     /// the device shape changed (add/remove/reorder/rename/language/mode) and
     /// the caller must rebuild.
     #[must_use]
-    pub fn sync_state(
-        &self,
-        monitors: &[ConnectedMonitor],
-        autostart: &AutostartState,
-        mode: LangMode,
-        lang: Lang,
-        topology: Topology,
-    ) -> bool {
+    pub fn sync_state(&self, state: UiState<'_>) -> bool {
+        let UiState {
+            monitors,
+            autostart,
+            lang_mode: mode,
+            lang,
+            topology,
+        } = state;
         // Labels bake at build time; a language or mode switch must rebuild.
         if self.lang != lang || self.lang_mode != mode {
             return false;
@@ -317,7 +321,7 @@ impl MenuHandles {
             return false;
         }
         for (key, m) in self.monitor_keys.iter().zip(monitors.iter()) {
-            if key.0 != (m.adapter_low, m.target_id) || key.1 != m.name {
+            if key.0 != m.key || key.1 != m.name {
                 return false;
             }
         }
@@ -355,17 +359,28 @@ impl MenuHandles {
 mod tests {
     use super::*;
 
+    /// Test-local adapter keeping the historical five-argument call shape
+    /// at the many call sites below; production code takes [`UiState`].
+    #[allow(clippy::too_many_arguments)]
+    fn build_menu(
+        monitors: &[ConnectedMonitor],
+        autostart: &AutostartState,
+        mode: LangMode,
+        lang: Lang,
+        topology: Topology,
+    ) -> MenuHandles {
+        super::build_menu(UiState::new(monitors, autostart, mode, lang, topology))
+    }
+
     fn monitors() -> Vec<ConnectedMonitor> {
         vec![
             ConnectedMonitor {
-                adapter_low: 1,
-                target_id: 1001,
+                key: MonitorKey::new(1, 1001),
                 name: "Display 1".to_string(),
                 is_active: true,
             },
             ConnectedMonitor {
-                adapter_low: 1,
-                target_id: 1002,
+                key: MonitorKey::new(1, 1002),
                 name: "Display 2".to_string(),
                 is_active: false,
             },
@@ -374,7 +389,10 @@ mod tests {
 
     #[test]
     fn from_id_round_trip() {
-        assert_eq!(from_id(&id::single(1, 1001)), Some(MenuId::Single(1, 1001)));
+        assert_eq!(
+            from_id(&id::single(MonitorKey::new(1, 1001))),
+            Some(MenuId::Single(MonitorKey::new(1, 1001)))
+        );
         assert_eq!(from_id(id::REFRESH), Some(MenuId::Refresh));
         assert_eq!(from_id(id::EXTEND), Some(MenuId::Extend));
         assert_eq!(from_id(id::AUTOSTART), Some(MenuId::AutostartToggle));
@@ -467,13 +485,13 @@ mod tests {
         for m in &mut extended {
             m.is_active = true;
         }
-        assert!(handles.sync_state(
+        assert!(handles.sync_state(UiState::new(
             &extended,
             &AutostartState::Enabled,
             LangMode::System,
             Lang::En,
             Topology::Extend
-        ));
+        )));
         assert!(handles.extend_item.is_checked());
         assert!(handles.autostart_item.is_checked());
     }
@@ -491,22 +509,22 @@ mod tests {
         );
         let mut changed = monitors();
         changed.pop();
-        assert!(!handles.sync_state(
+        assert!(!handles.sync_state(UiState::new(
             &changed,
             &AutostartState::Disabled,
             LangMode::System,
             Lang::En,
             Topology::Single
-        ));
+        )));
         let mut renamed = monitors();
         renamed[0].name = "Other".to_string();
-        assert!(!handles.sync_state(
+        assert!(!handles.sync_state(UiState::new(
             &renamed,
             &AutostartState::Disabled,
             LangMode::System,
             Lang::En,
             Topology::Single
-        ));
+        )));
     }
 
     #[test]
@@ -520,21 +538,21 @@ mod tests {
             Lang::En,
             Topology::Single,
         );
-        assert!(!handles.sync_state(
+        assert!(!handles.sync_state(UiState::new(
             &monitors(),
             &AutostartState::Disabled,
             LangMode::System,
             Lang::Zh,
             Topology::Single
-        ));
+        )));
         // A session-mode switch rebuilds even when labels stay put.
-        assert!(!handles.sync_state(
+        assert!(!handles.sync_state(UiState::new(
             &monitors(),
             &AutostartState::Disabled,
             LangMode::En,
             Lang::En,
             Topology::Single
-        ));
+        )));
     }
 
     #[test]
@@ -626,7 +644,7 @@ mod tests {
             .iter()
             .position(|item| item == id::DEVICES_HEADER)
             .expect("header present above the list");
-        assert_eq!(ids[pos + 1], id::single(1, 1001));
+        assert_eq!(ids[pos + 1], id::single(MonitorKey::new(1, 1001)));
         let header_text = with.menu.items().into_iter().find_map(|kind| match kind {
             muda::MenuItemKind::MenuItem(item) if item.id().0 == id::DEVICES_HEADER => {
                 Some(item.text())

@@ -22,6 +22,10 @@ pub enum UrlError {
     /// Host is outside the publishing-domain allowlist.
     #[error("URL host is not allowed")]
     HostNotAllowed,
+    /// `ShellExecuteW` refused the open; carries its plain error code.
+    /// Presentation (dialog) is the caller's job, not this module's.
+    #[error("shell error code {0}")]
+    ShellFailed(u32),
     /// URL is malformed.
     #[error("malformed URL")]
     InvalidUrl,
@@ -94,9 +98,8 @@ impl std::fmt::Display for Url {
 ///
 /// # Errors
 ///
-/// Returns [`UrlError::InvalidUrl`] when the working directory cannot be
-/// determined or the shell reports failure (return `<= 32`); failures also
-/// pop a dialog so the click is never silently dead.
+/// Returns [`UrlError::ShellFailed`] with the shell's plain error code
+/// when `ShellExecuteW` reports failure (return `<= 32`).
 pub fn open_url(url: &Url) -> Result<(), UrlError> {
     {
         use windows::Win32::UI::Shell::ShellExecuteW;
@@ -133,11 +136,7 @@ pub fn open_url(url: &Url) -> Result<(), UrlError> {
         if result.0 as usize > 32 {
             Ok(())
         } else {
-            let code = result.0 as usize;
-            crate::platform::show_msgbox(&format!(
-                "Could not open link:\n{url}\n\nShell error code {code}."
-            ));
-            Err(UrlError::InvalidUrl)
+            Err(UrlError::ShellFailed(result.0 as u32))
         }
     }
 }

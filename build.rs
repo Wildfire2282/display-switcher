@@ -30,32 +30,14 @@ fn main() {
         let (dotted, packed) = version_quad();
         let source = std::fs::read_to_string("display-switcher.manifest")
             .expect("display-switcher.manifest must exist");
-        // Replace the assemblyIdentity version attribute, keeping the rest byte-identical.
-        let mut out = String::with_capacity(source.len());
-        let mut replaced = false;
-        for line in source.lines() {
-            if !replaced && line.contains("<assemblyIdentity") && line.contains("version=\"") {
-                let mut rebuilt = String::with_capacity(line.len());
-                let mut rest = line;
-                if let Some(start) = rest.find("version=\"") {
-                    rebuilt.push_str(&rest[..start + 9]);
-                    rebuilt.push_str(&dotted);
-                    rest = &rest[start + 9..];
-                    if let Some(end) = rest.find('"') {
-                        rebuilt.push_str(&rest[end..]);
-                        replaced = true;
-                    }
-                }
-                out.push_str(&rebuilt);
-            } else {
-                out.push_str(line);
-            }
-            out.push('\n');
-        }
-        assert!(
-            replaced,
-            "display-switcher.manifest must carry an assemblyIdentity version"
+        // The manifest carries exactly one `0.0.0.0` version placeholder
+        // (the assemblyIdentity version); substitute it byte-identically.
+        assert_eq!(
+            source.matches("0.0.0.0").count(),
+            1,
+            "display-switcher.manifest must contain exactly one 0.0.0.0 placeholder"
         );
+        let out = source.replace("0.0.0.0", &dotted);
         let dir = std::env::var("OUT_DIR").expect("OUT_DIR is set by cargo");
         let generated = format!("{dir}/app.manifest");
         std::fs::write(&generated, out).expect("write generated manifest");

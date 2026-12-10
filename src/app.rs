@@ -1,34 +1,29 @@
 //! Runtime: `Action` dispatch plus the tray message pump.
 //!
-//! The pump sleeps in `MsgWaitForMultipleObjectsEx` (200ms) and drains with
-//! `PeekMessageW`; display-change bursts coalesce through a 100ms debounce
-//! into exactly one update per burst.
+//! The pump waits on `platform::pump` (200ms) and drains classified
+//! events; display-change bursts coalesce through a 100ms debounce into
+//! exactly one update per burst. All raw Win32 pump calls live in
+//! `platform::pump`; this module owns policy only.
 
 use std::time::{Duration, Instant};
 
 use muda::MenuEvent;
 
-use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
-    PeekMessageW, QS_ALLINPUT, TranslateMessage, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_HOTKEY,
-    WM_QUIT, WM_SETTINGCHANGE,
-};
-
-use crate::domain::{self, ConnectedMonitor, Topology};
+use crate::domain::{self, ConnectedMonitor, MonitorKey, Topology};
 use crate::hotkey::{self, HotkeyAction, HotkeyGuard};
 use crate::platform::{
-    ABOUT_URL, AutostartState, Lang, LangMode, Url, autostart_state, is_intl_change,
-    normalize_autostart_entry, open_url, set_autostart, show_autostart_error, show_msgbox,
-    system_lang,
+    ABOUT_URL, AutostartState, Lang, LangMode, Url, UrlError, autostart_state,
+    normalize_autostart_entry, open_url,
+    pump::{self, PumpEvent},
+    set_autostart, show_error, show_warning, system_lang,
 };
 use crate::ui::TrayWrapper;
-use crate::ui::i18n::tr;
+use crate::ui::UiState;
+use crate::ui::i18n::{Key, tr};
 use crate::ui::menu::{MenuId, from_id};
 
 /// Pump wake interval: bounds tooltip/menu refresh latency for periodic work.
 const PUMP_TIMEOUT_MS: u32 = 200;
-/// `MsgWaitForMultipleObjectsEx` failure sentinel (`WAIT_FAILED`).
-const WAIT_FAILED: u32 = u32::MAX;
 /// Display-change bursts coalesce into one update per quiet window.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
@@ -61,7 +56,7 @@ pub enum Action {
     /// Lock English for this session.
     LangEn,
     /// Light up one `(adapter, target)` CCD key.
-    Single(u32, u32),
+    Single(MonitorKey),
     /// Extend across all monitors.
     Extend,
     /// Clone one image onto every monitor.
@@ -72,7 +67,7 @@ impl Action {
     /// Map a parsed menu id; `Title` (and nothing else) has no action.
     pub(crate) fn from_menu_id(id: MenuId) -> Option<Self> {
         match id {
-            MenuId::Single(adapter, target) => Some(Self::Single(adapter, target)),
+            MenuId::Single(key) => Some(Self::Single(key)),
             MenuId::Refresh => Some(Self::Refresh),
             MenuId::Extend => Some(Self::Extend),
             MenuId::Duplicate => Some(Self::Duplicate),
@@ -121,9 +116,9 @@ pub enum RunError {
     /// Tray icon/menu construction failed.
     #[error("failed to create tray icon: {0}")]
     Tray(#[from] crate::ui::tray::TrayError),
-    /// `MsgWaitForMultipleObjectsEx` failed; pumping further would spin.
-    #[error("message pump wait failed")]
-    WaitFailed,
+    /// The message pump's wait primitive failed.
+    #[error(transparent)]
+    Pump(#[from] crate::platform::pump::PumpError),
 }
 
 impl App {
@@ -137,7 +132,9 @@ impl App {
             monitors: Vec::new(),
             topology: Topology::Single,
             lang_mode: LangMode::default(),
-            lang: system_lang(),
+            // Placeholder only; the OS locale is probed in `run` so the
+            // constructor stays free of Win32 calls.
+            lang: Lang::En,
             burst_at: None,
             should_exit: false,
         }
@@ -155,71 +152,39 @@ impl App {
         }
         match hotkey::register_all() {
             Ok(guard) => self.hotkeys = Some(guard),
-            Err(err) => show_msgbox(&err.to_string()),
+            Err(err) => show_error(&err.to_string()),
         }
 
         self.autostart = autostart_state();
         self.lang = system_lang();
-        self.topology = domain::current_topology().unwrap_or_else(|err| {
-            tracing::warn!(error = %err, "topology query failed at startup");
-            Topology::Single
-        });
         // A CCD failure must not look healthy: warn with the code, keep the
-        // (empty) list, and let the UI show the bare tool state.
-        match domain::enumerate_monitors() {
-            Ok(monitors) => self.monitors = monitors,
-            Err(err) => tracing::warn!(error = %err, "monitor enumeration failed at startup"),
+        // (empty) list and default topology, UI shows the bare tool state.
+        match domain::snapshot() {
+            Ok((monitors, topology)) => {
+                self.monitors = monitors;
+                self.topology = topology;
+            }
+            Err(err) => tracing::warn!(error = %err, "monitor snapshot failed at startup"),
         }
-        self.tray = Some(TrayWrapper::new(
+        self.tray = Some(TrayWrapper::new(UiState::new(
             &self.monitors,
             &self.autostart,
             self.lang_mode,
             self.lang,
             self.topology,
-        )?);
+        ))?);
 
-        // Each `unsafe` below covers exactly one Win32 call: the loop policy,
-        // menu polling, and debounce bookkeeping stay in safe code so future
-        // edits cannot silently inherit an unchecked context.
         while !self.should_exit {
-            // SAFETY: no handles + QS_ALLINPUT waits only for thread-queue
-            // input or the timeout.
-            let waited = unsafe {
-                MsgWaitForMultipleObjectsEx(None, PUMP_TIMEOUT_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
-            };
-            if waited.0 == WAIT_FAILED {
-                tracing::error!("MsgWaitForMultipleObjectsEx failed");
-                return Err(RunError::WaitFailed);
-            }
-            loop {
-                let mut msg = MSG::default();
-                // SAFETY: `PeekMessageW` drains with `PM_REMOVE` into a
-                // stack-owned `MSG`; no pointers escape.
-                if !unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
-                    break;
-                }
-                if msg.message == WM_QUIT {
-                    self.should_exit = true;
-                    break;
-                }
-                if msg.message == WM_HOTKEY {
-                    // Hotkey ids are small module constants; truncation cannot
-                    // occur in practice (`as` is exact here).
-                    self.on_hotkey(msg.wParam.0 as i32);
-                } else if msg.message == WM_DISPLAYCHANGE || msg.message == WM_DEVICECHANGE {
+            pump::wait(PUMP_TIMEOUT_MS)?;
+            // Display/locale bursts coalesce into one refresh below; a
+            // locale change re-resolves (and rebuilds if changed) there.
+            pump::drain(|event| match event {
+                PumpEvent::Quit => self.should_exit = true,
+                PumpEvent::Hotkey(id) => self.on_hotkey(id),
+                PumpEvent::DisplayChanged | PumpEvent::LocaleChanged => {
                     self.burst_at = Some(Instant::now());
-                } else if msg.message == WM_SETTINGCHANGE && is_intl_change(msg.lParam) {
-                    // Locale switch: re-resolve in refresh_ui; a changed
-                    // language rebuilds the menu there.
-                    self.burst_at = Some(Instant::now());
-                } else {
-                    // SAFETY: `msg` was just drained above; standard
-                    // translate/dispatch pair.
-                    let _ = unsafe { TranslateMessage(&msg) };
-                    // SAFETY: same freshly-drained `msg`.
-                    let _ = unsafe { DispatchMessageW(&msg) };
                 }
-            }
+            });
             self.poll_tray();
             self.poll_menu();
             if burst_is_due(self.burst_at, Instant::now()) {
@@ -233,10 +198,9 @@ impl App {
     fn on_hotkey(&mut self, id: i32) {
         match hotkey::action_for_hotkey(id) {
             Some(HotkeyAction::MonitorIndex(index)) => {
-                self.finish(
-                    domain::switch_to_monitor_index(index),
-                    hotkey::describe_hotkey(id),
-                );
+                let result =
+                    domain::monitor_at(&self.monitors, index).and_then(domain::switch_to_single);
+                self.finish(result, hotkey::describe_hotkey(id));
             }
             Some(HotkeyAction::Extend) => self.handle(Action::Extend),
             None => {
@@ -283,23 +247,23 @@ impl App {
     fn finish(&mut self, result: Result<(), domain::DisplayError>, label: &str) {
         match result {
             Ok(()) => self.refresh_ui(),
-            Err(err) => show_msgbox(&format!("{label} failed: {err}")),
+            Err(err) => show_error(&format!("{label} failed: {err}")),
         }
     }
 
     fn handle(&mut self, action: Action) {
         match action {
-            Action::Single(adapter, target) => {
-                let label = tr("single_display", self.lang);
-                self.finish(domain::switch_to_single(adapter, target), &label);
+            Action::Single(key) => {
+                self.finish(
+                    domain::switch_to_single(key),
+                    tr(Key::SingleDisplay, self.lang),
+                );
             }
             Action::Extend => {
-                let label = tr("extend", self.lang);
-                self.finish(domain::switch_to_extend(), &label);
+                self.finish(domain::switch_to_extend(), tr(Key::Extend, self.lang));
             }
             Action::Duplicate => {
-                let label = tr("duplicate", self.lang);
-                self.finish(domain::switch_to_duplicate(), &label);
+                self.finish(domain::switch_to_duplicate(), tr(Key::Duplicate, self.lang));
             }
             Action::Refresh => self.refresh_ui(),
             Action::AutostartToggle => {
@@ -321,12 +285,19 @@ impl App {
             Action::LangZh => self.set_lang_mode(LangMode::Zh),
             Action::LangEn => self.set_lang_mode(LangMode::En),
             Action::About => match ABOUT_URL.parse::<Url>() {
-                Ok(url) => {
-                    if open_url(&url).is_err() {
-                        tracing::warn!("about link failed to open");
+                Ok(url) => match open_url(&url) {
+                    Ok(()) => {}
+                    Err(UrlError::ShellFailed(code)) => show_error(
+                        &tr(Key::OpenLinkFailed, self.lang)
+                            .replace("{url}", url.as_str())
+                            .replace("{code}", &code.to_string()),
+                    ),
+                    Err(err) => {
+                        tracing::warn!(error = %err, "about link failed to open");
+                        show_error(&err.to_string());
                     }
-                }
-                Err(err) => show_msgbox(&format!("{}: {err}", tr("about_invalid", self.lang))),
+                },
+                Err(err) => show_error(&format!("{}: {err}", tr(Key::AboutInvalid, self.lang))),
             },
             Action::Exit => self.should_exit = true,
         }
@@ -338,7 +309,9 @@ impl App {
                 self.autostart = autostart_state();
                 self.refresh_ui();
             }
-            Err(err) => show_autostart_error(&err, self.lang),
+            Err(err) => show_warning(
+                &tr(Key::AutostartHint, self.lang).replace("{source}", &err.to_string()),
+            ),
         }
     }
 
@@ -352,44 +325,31 @@ impl App {
     }
 
     fn refresh_ui(&mut self) {
-        // Keep the stale list on failure (a blind empty list would uncheck the
-        // live monitor); the warn carries the CCD code for triage.
-        match domain::enumerate_monitors() {
-            Ok(monitors) => self.monitors = monitors,
-            Err(err) => tracing::warn!(error = %err, "monitor refresh failed; keeping stale list"),
+        // One CCD query refreshes list and topology together. On failure
+        // keep the stale pair (a blind empty list would uncheck the live
+        // monitor); the warn carries the CCD code for triage.
+        match domain::snapshot() {
+            Ok((monitors, topology)) => {
+                self.monitors = monitors;
+                self.topology = topology;
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "monitor refresh failed; keeping stale list and topology");
+            }
         }
         self.autostart = autostart_state();
-        // Topology rides the same refresh: a CCD failure keeps the stale
-        // value (same rule as the monitor list), so checks never lie blank.
-        if let Ok(topology) = domain::current_topology() {
-            self.topology = topology;
-        } else {
-            tracing::warn!("topology refresh failed; keeping stale value");
-        }
-        // Labels bake at build: a locale/mode switch (`intl` burst, first
-        // sync, or explicit lock) rebuilds instead of syncing stale copy.
-        // Explicit locks bypass the OS read; System re-resolves it now.
-        let lang = self.lang_mode.resolve();
-        let lang_changed = lang != self.lang;
-        self.lang = lang;
+        // Labels bake at menu build: the tray sync rebuilds on any
+        // language/mode/shape change. System mode re-resolves the OS
+        // locale now; explicit locks bypass the read.
+        self.lang = self.lang_mode.resolve();
         if let Some(tray) = self.tray.as_mut() {
-            if lang_changed {
-                tray.rebuild_menu(
-                    &self.monitors,
-                    &self.autostart,
-                    self.lang_mode,
-                    lang,
-                    self.topology,
-                );
-            } else {
-                tray.sync_menu(
-                    &self.monitors,
-                    &self.autostart,
-                    self.lang_mode,
-                    lang,
-                    self.topology,
-                );
-            }
+            tray.sync(UiState::new(
+                &self.monitors,
+                &self.autostart,
+                self.lang_mode,
+                self.lang,
+                self.topology,
+            ));
         }
     }
 }
@@ -408,7 +368,7 @@ mod tests {
     fn menu_id_maps_to_action() {
         assert_eq!(
             Action::from_menu_event("single:1:1001"),
-            Some(Action::Single(1, 1001))
+            Some(Action::Single(MonitorKey::new(1, 1001)))
         );
         assert_eq!(Action::from_menu_event("refresh"), Some(Action::Refresh));
         assert_eq!(Action::from_menu_event("extend"), Some(Action::Extend));

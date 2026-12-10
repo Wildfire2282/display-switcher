@@ -18,13 +18,38 @@ use windows::Win32::Foundation::{
     WIN32_ERROR,
 };
 
+/// Stable hardware identity of a monitor: adapter LUID low word plus CCD
+/// target id. One type for the pair, so the halves cannot be swapped at a
+/// call site (both are plain `u32`s).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MonitorKey {
+    /// Low 32 bits of the adapter LUID.
+    pub adapter_low: u32,
+    /// CCD target id (unique only within its adapter).
+    pub target_id: u32,
+}
+
+impl MonitorKey {
+    /// Build a key from its two halves.
+    #[must_use]
+    pub fn new(adapter_low: u32, target_id: u32) -> Self {
+        Self {
+            adapter_low,
+            target_id,
+        }
+    }
+}
+
+/// The key a CCD path's target info identifies.
+fn monitor_key(path: &DISPLAYCONFIG_PATH_INFO) -> MonitorKey {
+    MonitorKey::new(path.targetInfo.adapterId.LowPart, path.targetInfo.id)
+}
+
 /// A physically connected monitor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConnectedMonitor {
-    /// Low 32 bits of the adapter LUID; pairs with `target_id` as the stable key.
-    pub adapter_low: u32,
-    /// CCD target id; pairs with `adapter_low` as the stable key (see SPEC).
-    pub target_id: u32,
+    /// Stable hardware identity (see [`MonitorKey`]).
+    pub key: MonitorKey,
     /// Friendly name from EDID, or a positional fallback.
     pub name: String,
     /// Whether this target currently receives a signal.
@@ -35,17 +60,30 @@ pub struct ConnectedMonitor {
 const PATH_ACTIVE: u32 = 0x1;
 
 /// Every display failure surfaces through this type; nothing is swallowed.
-#[derive(Debug, Error)]
+#[derive(Debug, PartialEq, Eq, Error)]
 pub enum DisplayError {
     /// `QueryDisplayConfig` / buffer sizing failed.
-    #[error("failed to query display configuration (code={0}, {1})")]
-    QueryFailed(u32, &'static str),
+    #[error("failed to query display configuration (code={code}, {})", describe_code(*code as i32))]
+    QueryFailed {
+        /// Raw Win32 error code.
+        code: u32,
+    },
     /// `SetDisplayConfig` rejected the topology.
-    #[error("failed to apply display topology (code={0}, {1})")]
-    ApplyFailed(i32, &'static str),
+    #[error("failed to apply display topology (code={code}, {})", describe_code(*code))]
+    ApplyFailed {
+        /// Raw Win32 error code.
+        code: i32,
+    },
     /// No connected target carries this `(adapter, target)` key; current state untouched.
-    #[error("target monitor not found (adapter={0}, ID={1}); display state unchanged")]
-    TargetNotFound(u32, u32),
+    #[error(
+        "target monitor not found (adapter={adapter_low}, ID={target_id}); display state unchanged"
+    )]
+    TargetNotFound {
+        /// Adapter LUID low word of the missing target.
+        adapter_low: u32,
+        /// CCD target id of the missing target.
+        target_id: u32,
+    },
     /// No monitor at this hotkey slot; current state is untouched.
     #[error("monitor #{0} not found; display state unchanged")]
     IndexNotFound(usize),
@@ -91,31 +129,47 @@ fn describe_code(code: i32) -> &'static str {
 /// [`DisplayError::ApplyFailed`] for a locally-detected bad mode index (no
 /// driver round-trip happened, so the code names the violated contract).
 fn invalid_index() -> DisplayError {
-    DisplayError::ApplyFailed(
-        ERROR_INVALID_PARAMETER.0 as i32,
-        describe_code(ERROR_INVALID_PARAMETER.0 as i32),
-    )
+    DisplayError::ApplyFailed {
+        code: ERROR_INVALID_PARAMETER.0 as i32,
+    }
 }
 
-/// Enumerate every physically connected monitor, sorted by stable key.
-///
-/// Sorting by `(adapter_low, target_id)` keeps monitor slots and hotkey
-/// bindings stable across re-enumeration (see SPEC for the hardware-id note).
+/// One CCD query yielding both the connected monitors (sorted by stable
+/// key, so menu order and hotkey slots never flip between refreshes — see
+/// SPEC for the hardware-id note) and the live topology derived from the
+/// same path set, so the pair can never disagree about an instant.
 ///
 /// # Errors
 ///
 /// Returns [`DisplayError::QueryFailed`] when the CCD query fails.
-pub fn enumerate_monitors() -> Result<Vec<ConnectedMonitor>, DisplayError> {
+pub fn snapshot() -> Result<(Vec<ConnectedMonitor>, Topology), DisplayError> {
     let (paths, _) = query_paths(QDC_ALL_PATHS)?;
+    Ok(derive(&paths))
+}
+
+/// Pure derivation half of [`snapshot`]: monitors plus topology from one
+/// queried path set. Split from the query so every dedup/sort/topology
+/// branch is unit-testable without a driver.
+fn derive(paths: &[DISPLAYCONFIG_PATH_INFO]) -> (Vec<ConnectedMonitor>, Topology) {
     // `paths.len()` is known: pre-size instead of regrowing per refresh.
     let mut monitors = Vec::with_capacity(paths.len());
     let mut seen = std::collections::HashSet::with_capacity(paths.len());
+    let mut active = 0u32;
+    let mut sources = std::collections::BTreeSet::new();
 
-    for p in &paths {
+    for p in paths {
+        if (p.flags & PATH_ACTIVE) != 0 {
+            active += 1;
+            sources.insert((
+                p.sourceInfo.adapterId.LowPart,
+                p.sourceInfo.adapterId.HighPart,
+                p.sourceInfo.id,
+            ));
+        }
         if !p.targetInfo.targetAvailable.as_bool() {
             continue;
         }
-        let key = (p.targetInfo.adapterId.LowPart, p.targetInfo.id);
+        let key = monitor_key(p);
         if !seen.insert(key) {
             continue;
         }
@@ -124,23 +178,24 @@ pub fn enumerate_monitors() -> Result<Vec<ConnectedMonitor>, DisplayError> {
         // must not pay for a fallback string per path.
         let name =
             target_friendly_name(p).unwrap_or_else(|| format!("Monitor {}", monitors.len() + 1));
-        let is_active = paths.iter().any(|other| {
-            other.targetInfo.adapterId.LowPart == key.0
-                && other.targetInfo.id == key.1
-                && (other.flags & PATH_ACTIVE) != 0
-        });
+        let is_active = paths
+            .iter()
+            .any(|other| monitor_key(other) == key && (other.flags & PATH_ACTIVE) != 0);
 
         monitors.push(ConnectedMonitor {
-            adapter_low: key.0,
-            target_id: key.1,
+            key,
             name,
             is_active,
         });
     }
 
-    monitors.sort_by_key(|m| (m.adapter_low, m.target_id));
-
-    Ok(monitors)
+    monitors.sort_by_key(|m| m.key);
+    let topology = match active {
+        0 | 1 => Topology::Single,
+        _ if sources.len() <= 1 => Topology::Duplicate,
+        _ => Topology::Extend,
+    };
+    (monitors, topology)
 }
 
 /// Light up only the `(adapter, target)` key; every other target goes dark.
@@ -153,12 +208,10 @@ pub fn enumerate_monitors() -> Result<Vec<ConnectedMonitor>, DisplayError> {
 ///
 /// Returns [`DisplayError::TargetNotFound`] for unknown keys and
 /// [`DisplayError::ApplyFailed`] when the driver rejects the topology.
-pub fn switch_to_single(adapter_low: u32, target_id: u32) -> Result<(), DisplayError> {
+pub fn switch_to_single(target: MonitorKey) -> Result<(), DisplayError> {
     let (mut paths, mut modes) = query_paths(QDC_ALL_PATHS)?;
 
-    let key_matches = |p: &DISPLAYCONFIG_PATH_INFO| {
-        p.targetInfo.adapterId.LowPart == adapter_low && p.targetInfo.id == target_id
-    };
+    let key_matches = |p: &DISPLAYCONFIG_PATH_INFO| monitor_key(p) == target;
     let already_single = paths
         .iter()
         .filter(|p| (p.flags & PATH_ACTIVE) != 0)
@@ -180,7 +233,10 @@ pub fn switch_to_single(adapter_low: u32, target_id: u32) -> Result<(), DisplayE
                 .iter()
                 .position(|p| key_matches(p) && p.targetInfo.targetAvailable.as_bool())
         })
-        .ok_or(DisplayError::TargetNotFound(adapter_low, target_id))?;
+        .ok_or(DisplayError::TargetNotFound {
+            adapter_low: target.adapter_low,
+            target_id: target.target_id,
+        })?;
     // Pin the source mode to the target's native resolution at origin (0,0)
     // when one is known. Unknown resolution keeps the existing source mode
     // instead of inventing a fabricated one.
@@ -263,21 +319,26 @@ pub fn switch_to_single(adapter_low: u32, target_id: u32) -> Result<(), DisplayE
     if ret == 0 {
         Ok(())
     } else {
-        Err(DisplayError::ApplyFailed(ret, describe_code(ret)))
+        Err(DisplayError::ApplyFailed { code: ret })
     }
 }
 
-/// Switch to the monitor at hotkey slot `index` (0-based).
+/// Resolve a hotkey slot against a monitor snapshot (0-based). Pure: the
+/// caller supplies the snapshot it already holds, so the hotkey path
+/// neither re-queries CCD nor races a fresh enumeration;
+/// [`switch_to_single`] re-validates the key against the live topology.
 ///
 /// # Errors
 ///
 /// Returns [`DisplayError::IndexNotFound`] past the end of the list.
-pub fn switch_to_monitor_index(index: usize) -> Result<(), DisplayError> {
-    let monitors = enumerate_monitors()?;
-    let target = monitors
+pub(crate) fn monitor_at(
+    monitors: &[ConnectedMonitor],
+    index: usize,
+) -> Result<MonitorKey, DisplayError> {
+    monitors
         .get(index)
-        .ok_or(DisplayError::IndexNotFound(index.saturating_add(1)))?;
-    switch_to_single(target.adapter_low, target.target_id)
+        .map(|m| m.key)
+        .ok_or_else(|| DisplayError::IndexNotFound(index.saturating_add(1)))
 }
 
 /// Extend the desktop across every connected monitor.
@@ -288,7 +349,7 @@ pub fn switch_to_monitor_index(index: usize) -> Result<(), DisplayError> {
 ///
 /// Returns [`DisplayError::ApplyFailed`] when the driver rejects the topology.
 pub fn switch_to_extend() -> Result<(), DisplayError> {
-    let monitors = enumerate_monitors()?;
+    let (monitors, _) = snapshot()?;
     if monitors.len() > 1 && monitors.iter().all(|m| m.is_active) {
         return Ok(());
     }
@@ -305,48 +366,20 @@ pub fn switch_to_extend() -> Result<(), DisplayError> {
     if ret == 0 {
         Ok(())
     } else {
-        Err(DisplayError::ApplyFailed(ret, describe_code(ret)))
+        Err(DisplayError::ApplyFailed { code: ret })
     }
-}
-
-/// Read the live topology: one lit target is `Single`; several lit targets
-/// sharing one source are `Duplicate` (clone); distinct sources are `Extend`.
-///
-/// # Errors
-///
-/// Returns [`DisplayError::QueryFailed`] when the CCD query fails.
-pub fn current_topology() -> Result<Topology, DisplayError> {
-    let (paths, _) = query_paths(QDC_ALL_PATHS)?;
-    let mut active = 0u32;
-    let mut sources = std::collections::BTreeSet::new();
-    for path in &paths {
-        if (path.flags & PATH_ACTIVE) == 0 {
-            continue;
-        }
-        active += 1;
-        sources.insert((
-            path.sourceInfo.adapterId.LowPart,
-            path.sourceInfo.adapterId.HighPart,
-            path.sourceInfo.id,
-        ));
-    }
-    Ok(match active {
-        0 | 1 => Topology::Single,
-        _ if sources.len() <= 1 => Topology::Duplicate,
-        _ => Topology::Extend,
-    })
 }
 
 /// Clone one image onto every connected monitor.
 ///
 /// No-op when already cloning, or on a single lit target (nothing to clone
-/// onto, so no modeset flash). Callers re-read [`current_topology`] after.
+/// onto, so no modeset flash). Callers re-read [`snapshot`] after.
 ///
 /// # Errors
 ///
 /// Returns [`DisplayError::ApplyFailed`] when the driver rejects the topology.
 pub fn switch_to_duplicate() -> Result<(), DisplayError> {
-    match current_topology()? {
+    match snapshot()?.1 {
         Topology::Duplicate | Topology::Single => Ok(()),
         Topology::Extend => {
             // SAFETY: topology-only call with no path/mode buffers; flags
@@ -361,7 +394,7 @@ pub fn switch_to_duplicate() -> Result<(), DisplayError> {
             if ret == 0 {
                 Ok(())
             } else {
-                Err(DisplayError::ApplyFailed(ret, describe_code(ret)))
+                Err(DisplayError::ApplyFailed { code: ret })
             }
         }
     }
@@ -377,20 +410,16 @@ fn query_paths(
         let err: WIN32_ERROR =
             unsafe { GetDisplayConfigBufferSizes(flags, &mut num_paths, &mut num_modes) };
         if err != ERROR_SUCCESS {
-            return Err(DisplayError::QueryFailed(
-                err.0,
-                describe_code(err.0 as i32),
-            ));
+            return Err(DisplayError::QueryFailed { code: err.0 });
         }
         // Driver-reported counts size heap buffers directly: cap absurd values
         // so a lying driver cannot OOM the resident process (real topologies
         // stay two orders of magnitude below this).
         const MAX_CCD_ENTRIES: u32 = 1024;
         if num_paths > MAX_CCD_ENTRIES || num_modes > MAX_CCD_ENTRIES {
-            return Err(DisplayError::QueryFailed(
-                ERROR_GEN_FAILURE.0,
-                describe_code(ERROR_GEN_FAILURE.0 as i32),
-            ));
+            return Err(DisplayError::QueryFailed {
+                code: ERROR_GEN_FAILURE.0,
+            });
         }
         let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); num_paths as usize];
         let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); num_modes as usize];
@@ -413,16 +442,12 @@ fn query_paths(
         } else if err == ERROR_INSUFFICIENT_BUFFER {
             continue;
         } else {
-            return Err(DisplayError::QueryFailed(
-                err.0,
-                describe_code(err.0 as i32),
-            ));
+            return Err(DisplayError::QueryFailed { code: err.0 });
         }
     }
-    Err(DisplayError::QueryFailed(
-        ERROR_INSUFFICIENT_BUFFER.0,
-        describe_code(ERROR_INSUFFICIENT_BUFFER.0 as i32),
-    ))
+    Err(DisplayError::QueryFailed {
+        code: ERROR_INSUFFICIENT_BUFFER.0,
+    })
 }
 
 /// Friendly EDID device name for a CCD target, if the driver reports one.
@@ -520,60 +545,117 @@ fn source_resolution(
 mod tests {
     use super::*;
 
+    fn path(
+        adapter_low: u32,
+        target_id: u32,
+        available: bool,
+        active: bool,
+        source_low: u32,
+        source_id: u32,
+    ) -> DISPLAYCONFIG_PATH_INFO {
+        let mut p = DISPLAYCONFIG_PATH_INFO::default();
+        p.targetInfo.adapterId.LowPart = adapter_low;
+        p.targetInfo.id = target_id;
+        p.targetInfo.targetAvailable = available.into();
+        p.flags = if active { PATH_ACTIVE } else { 0 };
+        p.sourceInfo.adapterId.LowPart = source_low;
+        p.sourceInfo.id = source_id;
+        p
+    }
+
     #[test]
     fn display_error_carries_id_and_code() {
-        let err = DisplayError::TargetNotFound(1, 1001);
+        let err = DisplayError::TargetNotFound {
+            adapter_low: 1,
+            target_id: 1001,
+        };
         assert!(err.to_string().contains("1001"));
         assert!(err.to_string().contains("adapter=1"));
-        let err = DisplayError::ApplyFailed(87, describe_code(87));
+        let err = DisplayError::ApplyFailed { code: 87 };
         assert!(err.to_string().contains("87"));
         assert!(err.to_string().contains("invalid parameter"));
+        let err = DisplayError::QueryFailed { code: 122 };
+        assert!(err.to_string().contains("buffer too small"));
         assert_eq!(describe_code(0), "success");
     }
 
     #[test]
-    fn query_paths_succeeds_on_system() {
-        let (paths, modes) = query_paths(QDC_ALL_PATHS).expect("CCD query must succeed");
-        assert!(!paths.is_empty(), "must enumerate at least one path");
-        assert!(!modes.is_empty(), "must enumerate at least one mode");
+    fn derive_dedups_sorts_and_marks_active() {
+        let paths = [
+            path(2, 5, true, false, 2, 1),
+            path(1, 9, true, true, 1, 1),
+            // Same key again, also active: a duplicate path, not a monitor.
+            path(1, 9, true, true, 1, 1),
+        ];
+        let (monitors, _) = derive(&paths);
+        let keys: Vec<MonitorKey> = monitors.iter().map(|m| m.key).collect();
+        assert_eq!(keys, [MonitorKey::new(1, 9), MonitorKey::new(2, 5)]);
+        assert!(monitors[0].is_active);
+        assert!(!monitors[1].is_active);
+        assert!(monitors.iter().all(|m| !m.name.is_empty()));
     }
 
     #[test]
-    fn enumerate_monitors_reports_usable_entries() {
-        let monitors = enumerate_monitors().expect("monitor enumeration must succeed");
+    fn derive_skips_unavailable_targets() {
+        let paths = [
+            path(1, 9, false, false, 1, 1),
+            path(1, 10, true, false, 1, 1),
+        ];
+        let (monitors, _) = derive(&paths);
+        assert_eq!(monitors.len(), 1);
+        assert_eq!(monitors[0].key, MonitorKey::new(1, 10));
+    }
+
+    #[test]
+    fn derive_classifies_topology() {
+        let (_, topo) = derive(&[]);
+        assert_eq!(topo, Topology::Single);
+        let one = [path(1, 1, true, true, 1, 1)];
+        assert_eq!(derive(&one).1, Topology::Single);
+        // Two lit targets sharing one source: clone.
+        let clone = [path(1, 1, true, true, 1, 7), path(1, 2, true, true, 1, 7)];
+        assert_eq!(derive(&clone).1, Topology::Duplicate);
+        // Two lit targets on distinct sources: span.
+        let span = [path(1, 1, true, true, 1, 7), path(1, 2, true, true, 1, 8)];
+        assert_eq!(derive(&span).1, Topology::Extend);
+    }
+
+    #[test]
+    fn monitor_at_resolves_slots_past_the_end() {
+        let monitors = vec![
+            ConnectedMonitor {
+                key: MonitorKey::new(1, 1001),
+                name: "A".into(),
+                is_active: true,
+            },
+            ConnectedMonitor {
+                key: MonitorKey::new(1, 1002),
+                name: "B".into(),
+                is_active: false,
+            },
+        ];
+        assert_eq!(monitor_at(&monitors, 0), Ok(MonitorKey::new(1, 1001)));
+        assert_eq!(monitor_at(&monitors, 1), Ok(MonitorKey::new(1, 1002)));
+        assert_eq!(
+            monitor_at(&monitors, 5),
+            Err(DisplayError::IndexNotFound(6))
+        );
+    }
+
+    #[test]
+    #[ignore = "needs an attached display and a working CCD driver"]
+    fn snapshot_smoke_on_system() {
+        let (monitors, _) = snapshot().expect("CCD query must succeed");
         assert!(!monitors.is_empty(), "machine must have a monitor");
-        for m in &monitors {
-            assert!(!m.name.is_empty());
-        }
-        let mut keys: Vec<_> = monitors
-            .iter()
-            .map(|m| (m.adapter_low, m.target_id))
-            .collect();
-        keys.sort_unstable();
+        let mut keys: Vec<MonitorKey> = monitors.iter().map(|m| m.key).collect();
+        let sorted = {
+            let mut s = keys.clone();
+            s.sort_unstable();
+            s
+        };
+        assert_eq!(keys, sorted, "snapshot keys must be sorted");
         keys.dedup();
         assert_eq!(keys.len(), monitors.len(), "stable keys must be unique");
-    }
-
-    #[test]
-    fn switch_to_monitor_index_out_of_bounds_returns_error() {
-        match switch_to_monitor_index(9999) {
-            Err(DisplayError::IndexNotFound(idx)) => assert_eq!(idx, 10000),
-            other => panic!("expected IndexNotFound, got: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn current_topology_agrees_with_enumeration() {
-        let monitors = enumerate_monitors().expect("monitor enumeration must succeed");
-        let topology = current_topology().expect("topology query must succeed");
-        let active = monitors.iter().filter(|m| m.is_active).count();
-        if active <= 1 {
-            assert_eq!(topology, Topology::Single);
-        } else {
-            assert!(
-                matches!(topology, Topology::Duplicate | Topology::Extend),
-                "multi-active must be clone or span, got {topology:?}"
-            );
-        }
+        assert!(monitors.iter().all(|m| !m.name.is_empty()));
     }
 }

@@ -33,55 +33,6 @@ pub mod ui;
 pub use app::{App, RunError};
 pub use platform::SingleInstanceGuard;
 
-/// Install the `tracing` file sink under `%LOCALAPPDATA%\<Tool>\logs\`.
-///
-/// Called once from `main` before anything else; libraries only emit events.
-pub fn init_logging() {
-    use tracing_subscriber::fmt::writer::MakeWriterExt as _;
-
-    let dir = std::env::var("LOCALAPPDATA")
-        .map(|base| {
-            std::path::PathBuf::from(base)
-                .join(TOOL_ID_PASCAL)
-                .join("logs")
-        })
-        .ok();
-    let file_appender = dir.and_then(|dir| {
-        std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join("display-switcher.log");
-        // Bound growth: a resident process appending at debug level for
-        // months would otherwise grow the log without limit. Oversized
-        // files start over at launch (the previous run's tail is the
-        // least valuable part to keep).
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_048_576) {
-            let _ = std::fs::remove_file(&path);
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .ok()?;
-        Some(tracing_subscriber::fmt::writer::BoxMakeWriter::new(
-            std::sync::Mutex::new(file),
-        ))
-    });
-    // Windowless release builds have no console: prefer the log file and fall
-    // back to stderr (visible under a debugger or a dev console).
-    let writer = file_appender.unwrap_or_else(|| {
-        tracing_subscriber::fmt::writer::BoxMakeWriter::new(
-            std::io::stderr.with_max_level(tracing::Level::WARN),
-        )
-    });
-    // Static level gate, not `EnvFilter`: the regex engine behind env-filter
-    // costs ~200KB of tables for a resident tray that always wants the same
-    // file verbosity (debug log, warnings on stderr fallback).
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(writer)
-        .with_max_level(tracing::Level::DEBUG)
-        .finish();
-    let _ = tracing::subscriber::set_global_default(subscriber);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

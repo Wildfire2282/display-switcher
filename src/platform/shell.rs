@@ -43,6 +43,11 @@ impl FromStr for Url {
     type Err = UrlError;
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        // Control characters (incl. tab/CR/LF) and spaces never appear in a
+        // URL we would open; reject before any host parsing looks at them.
+        if raw.chars().any(|c| c.is_control() || c == ' ') {
+            return Err(UrlError::InvalidUrl);
+        }
         let rest = raw
             .strip_prefix("https://")
             .ok_or(UrlError::UnsupportedScheme)?;
@@ -50,6 +55,11 @@ impl FromStr for Url {
             .split(['/', '?', '#'])
             .next()
             .ok_or(UrlError::InvalidUrl)?;
+        // Userinfo (`user@host`) and ports make the real authority differ
+        // from the text before them; this tool's links never need either.
+        if host.contains(['@', ':']) {
+            return Err(UrlError::HostNotAllowed);
+        }
         let host = host.strip_suffix('.').unwrap_or(host);
         if host.is_empty() {
             return Err(UrlError::InvalidUrl);
@@ -70,9 +80,6 @@ impl FromStr for Url {
         if !allowed {
             return Err(UrlError::HostNotAllowed);
         }
-        if raw.contains([' ', '\t', '\n', '\r']) {
-            return Err(UrlError::InvalidUrl);
-        }
         Ok(Self(raw.to_string()))
     }
 }
@@ -91,13 +98,6 @@ impl std::fmt::Display for Url {
 /// determined or the shell reports failure (return `<= 32`); failures also
 /// pop a dialog so the click is never silently dead.
 pub fn open_url(url: &Url) -> Result<(), UrlError> {
-    #[cfg(not(windows))]
-    {
-        // Non-Windows stub: real-machine acceptance happens on Windows (see SPEC).
-        let _ = url;
-        return Ok(());
-    }
-    #[cfg(windows)]
     {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -112,9 +112,12 @@ pub fn open_url(url: &Url) -> Result<(), UrlError> {
         // Explicit working dir (the exe folder) instead of inheriting CWD.
         let cwd = crate::platform::get_exe_path()
             .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
-            .map(|dir| dir.to_string_lossy().into_owned())
-            .unwrap_or_else(|| String::from(r"C:\Windows\System32"));
-        let cwd_w = wide_nul(&cwd);
+            .or_else(|| std::env::current_dir().ok())
+            .map(|dir| dir.to_string_lossy().into_owned());
+        let cwd_w = cwd.as_deref().map(wide_nul);
+        let cwd_arg = cwd_w
+            .as_ref()
+            .map_or(PCWSTR::null(), |w| PCWSTR(w.as_ptr()));
         // SAFETY: all string pointers are NUL-terminated and outlive the call;
         // `open` performs no callback into this process.
         let result = unsafe {
@@ -123,7 +126,7 @@ pub fn open_url(url: &Url) -> Result<(), UrlError> {
                 PCWSTR(verb_w.as_ptr()),
                 PCWSTR(url_w.as_ptr()),
                 None,
-                PCWSTR(cwd_w.as_ptr()),
+                cwd_arg,
                 SW_SHOWNORMAL,
             )
         };
@@ -172,6 +175,10 @@ mod tests {
         for raw in [
             "https://example.com/",
             "https://github.com.evil.com/owner",
+            "https://user@github.com/owner/repo",
+            "https://github.com@evil.com/owner",
+            "https://github.com:443/owner/repo",
+            "https://github.com/owner/repo\nhttps://evil.com/",
             "https://",
         ] {
             assert!(raw.parse::<Url>().is_err(), "{raw}");

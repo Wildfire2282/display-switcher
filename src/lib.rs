@@ -12,12 +12,9 @@
 //!
 //! One-way dependencies: `main` -> `app` -> {`ui`, `domain`} -> `platform`.
 //! `ui` never calls Win32 directly; `domain` never depends on `ui`/`app`.
-//!
-//! Engineering standard: `docs/unified-scheme.md`.
-// Baseline-inherent duplicates (single-instance 0.3.3 pulls thiserror 1/syn 1;
-// tray-icon's tree pulls old unix-gated nix/memoffset/bitflags/miniz_oxide):
-// locked by §1, upgrades by separate decision. Re-check on every baseline
-// bump with `cargo tree -i <crate>`; new direct-dep duplicates stay denied.
+// Remaining multiple-crate-version duplicates are baseline-inherent (`syn`
+// 2 via tracing-attributes/windows-implement vs `syn` 3 via serde_derive /
+// thiserror-impl); re-check on dependency bumps with `cargo tree -d`.
 #![allow(clippy::multiple_crate_versions)]
 
 /// Kebab-case tool id: mutex name and config/log directory base.
@@ -33,8 +30,9 @@ pub mod hotkey;
 pub mod platform;
 pub mod ui;
 
-pub use app::App;
+pub use app::{App, RunError};
 pub use platform::SingleInstanceGuard;
+
 /// Install the `tracing` file sink under `%LOCALAPPDATA%\<Tool>\logs\`.
 ///
 /// Called once from `main` before anything else; libraries only emit events.
@@ -50,10 +48,18 @@ pub fn init_logging() {
         .ok();
     let file_appender = dir.and_then(|dir| {
         std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join("display-switcher.log");
+        // Bound growth: a resident process appending at debug level for
+        // months would otherwise grow the log without limit. Oversized
+        // files start over at launch (the previous run's tail is the
+        // least valuable part to keep).
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1_048_576) {
+            let _ = std::fs::remove_file(&path);
+        }
         let file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(dir.join("display-switcher.log"))
+            .open(path)
             .ok()?;
         Some(tracing_subscriber::fmt::writer::BoxMakeWriter::new(
             std::sync::Mutex::new(file),

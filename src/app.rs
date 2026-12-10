@@ -17,11 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::domain::{self, ConnectedMonitor, Topology};
 use crate::hotkey::{self, HotkeyAction, HotkeyGuard};
 use crate::platform::{
-    ABOUT_URL, Lang, LangMode, Url, WindowsRunKey, is_intl_change, open_url, system_lang,
-};
-use crate::platform::{
-    AutostartState, autostart_state, ensure_migrated, set_autostart, show_autostart_error,
-    show_critical, show_msgbox,
+    ABOUT_URL, AutostartState, Lang, LangMode, Url, autostart_state, is_intl_change,
+    normalize_autostart_entry, open_url, set_autostart, show_autostart_error, show_msgbox,
+    system_lang,
 };
 use crate::ui::TrayWrapper;
 use crate::ui::i18n::tr;
@@ -29,13 +27,14 @@ use crate::ui::menu::{MenuId, from_id};
 
 /// Pump wake interval: bounds tooltip/menu refresh latency for periodic work.
 const PUMP_TIMEOUT_MS: u32 = 200;
+/// `MsgWaitForMultipleObjectsEx` failure sentinel (`WAIT_FAILED`).
+const WAIT_FAILED: u32 = u32::MAX;
 /// Display-change bursts coalesce into one update per quiet window.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
 /// Whether a tray `Click` should refresh the status view: left-button release
 /// only. Presses, other buttons, and hovers never refresh (left never changes
-/// system state — it only re-reads it, mirroring audio-switcher's "left-click
-/// first" gesture where left never acts destructively either).
+/// system state — it only re-reads it).
 fn is_left_click_refresh(
     button: &tray_icon::MouseButton,
     state: &tray_icon::MouseButtonState,
@@ -113,8 +112,18 @@ pub struct App {
     /// Effective UI language (`lang_mode` resolved; labels render in this).
     lang: Lang,
     burst_at: Option<Instant>,
-    last_sync: Instant,
     should_exit: bool,
+}
+
+/// Fatal errors from [`App::run`], surfaced by `main` as a critical dialog.
+#[derive(Debug, thiserror::Error)]
+pub enum RunError {
+    /// Tray icon/menu construction failed.
+    #[error("failed to create tray icon: {0}")]
+    Tray(#[from] crate::ui::tray::TrayError),
+    /// `MsgWaitForMultipleObjectsEx` failed; pumping further would spin.
+    #[error("message pump wait failed")]
+    WaitFailed,
 }
 
 impl App {
@@ -130,15 +139,19 @@ impl App {
             lang_mode: LangMode::default(),
             lang: system_lang(),
             burst_at: None,
-            last_sync: Instant::now(),
             should_exit: false,
         }
     }
 
     /// Initialize, then run the message pump until [`Action::Exit`]/`WM_QUIT`.
-    pub fn run(&mut self) {
-        if let Err(err) = ensure_migrated(&WindowsRunKey) {
-            tracing::warn!(error = %err, "legacy autostart migration failed");
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RunError`] when the tray cannot be created or the pump's
+    /// wait primitive fails.
+    pub fn run(&mut self) -> Result<(), RunError> {
+        if let Err(err) = normalize_autostart_entry() {
+            tracing::warn!(error = %err, "autostart entry normalization failed");
         }
         match hotkey::register_all() {
             Ok(guard) => self.hotkeys = Some(guard),
@@ -157,19 +170,13 @@ impl App {
             Ok(monitors) => self.monitors = monitors,
             Err(err) => tracing::warn!(error = %err, "monitor enumeration failed at startup"),
         }
-        match TrayWrapper::new(
+        self.tray = Some(TrayWrapper::new(
             &self.monitors,
             &self.autostart,
             self.lang_mode,
             self.lang,
             self.topology,
-        ) {
-            Ok(tray) => self.tray = Some(tray),
-            Err(err) => {
-                show_critical(&err.to_string());
-                std::process::exit(1);
-            }
-        }
+        )?);
 
         // Each `unsafe` below covers exactly one Win32 call: the loop policy,
         // menu polling, and debounce bookkeeping stay in safe code so future
@@ -177,9 +184,13 @@ impl App {
         while !self.should_exit {
             // SAFETY: no handles + QS_ALLINPUT waits only for thread-queue
             // input or the timeout.
-            let _ = unsafe {
+            let waited = unsafe {
                 MsgWaitForMultipleObjectsEx(None, PUMP_TIMEOUT_MS, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
             };
+            if waited.0 == WAIT_FAILED {
+                tracing::error!("MsgWaitForMultipleObjectsEx failed");
+                return Err(RunError::WaitFailed);
+            }
             loop {
                 let mut msg = MSG::default();
                 // SAFETY: `PeekMessageW` drains with `PM_REMOVE` into a
@@ -213,9 +224,10 @@ impl App {
             self.poll_menu();
             if burst_is_due(self.burst_at, Instant::now()) {
                 self.burst_at = None;
-                self.refresh_ui(false);
+                self.refresh_ui();
             }
         }
+        Ok(())
     }
 
     fn on_hotkey(&mut self, id: i32) {
@@ -236,21 +248,17 @@ impl App {
 
     /// Drain tray click events: a left-click re-reads monitors/topology and
     /// refreshes the tooltip, so the click visibly does something instead of
-    /// landing in a dead zone. It never changes system state (no modeset) —
-    /// the same "left never acts destructively" rule as audio-switcher.
+    /// landing in a dead zone. It never changes system state (no modeset).
+    /// A double-click produces two left releases first, so it refreshes too.
     fn poll_tray(&mut self) {
-        use tray_icon::{MouseButton, TrayIconEvent};
+        use tray_icon::TrayIconEvent;
         while let Ok(event) = TrayIconEvent::receiver().try_recv() {
             match event {
                 TrayIconEvent::Click {
                     button,
                     button_state,
                     ..
-                } if is_left_click_refresh(&button, &button_state) => self.refresh_ui(true),
-                TrayIconEvent::DoubleClick {
-                    button: MouseButton::Left,
-                    ..
-                } => self.refresh_ui(true),
+                } if is_left_click_refresh(&button, &button_state) => self.refresh_ui(),
                 // Required: `TrayIconEvent` is `#[non_exhaustive]`, so future
                 // shell variants must ignore-and-continue rather than break
                 // the build. Hover/move/right/middle clicks stay inert.
@@ -274,7 +282,7 @@ impl App {
 
     fn finish(&mut self, result: Result<(), domain::DisplayError>, label: &str) {
         match result {
-            Ok(()) => self.refresh_ui(false),
+            Ok(()) => self.refresh_ui(),
             Err(err) => show_msgbox(&format!("{label} failed: {err}")),
         }
     }
@@ -293,7 +301,7 @@ impl App {
                 let label = tr("duplicate", self.lang);
                 self.finish(domain::switch_to_duplicate(), &label);
             }
-            Action::Refresh => self.refresh_ui(true),
+            Action::Refresh => self.refresh_ui(),
             Action::AutostartToggle => {
                 // Decide under a shared borrow, then mutate: no clone of the
                 // `Unknown` detail on every menu dispatch.
@@ -328,7 +336,7 @@ impl App {
         match set_autostart(enabled) {
             Ok(()) => {
                 self.autostart = autostart_state();
-                self.refresh_ui(true);
+                self.refresh_ui();
             }
             Err(err) => show_autostart_error(&err, self.lang),
         }
@@ -339,15 +347,11 @@ impl App {
     fn set_lang_mode(&mut self, mode: LangMode) {
         if self.lang_mode != mode {
             self.lang_mode = mode;
-            self.refresh_ui(true);
+            self.refresh_ui();
         }
     }
 
-    fn refresh_ui(&mut self, force: bool) {
-        if !force && self.last_sync.elapsed() < DEBOUNCE {
-            return;
-        }
-        self.last_sync = Instant::now();
+    fn refresh_ui(&mut self) {
         // Keep the stale list on failure (a blind empty list would uncheck the
         // live monitor); the warn carries the CCD code for triage.
         match domain::enumerate_monitors() {

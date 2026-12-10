@@ -1,7 +1,8 @@
 //! System language detection for the bilingual UI.
 //!
-//! Stateless follow: resolved once at startup plus on `intl` setting changes
-//! (see `App`). There is no persisted lock — `Lang` only ever reflects the OS.
+//! Resolved at startup and re-resolved on `intl` setting changes (see
+//! `App`). Nothing is persisted: an explicit lock lives only in `App` for
+//! the session, and `Lang` itself is a passive value.
 //!
 //! Contract: `Lang` is a passive value type; `dialog`/`shell` may name it for
 //! translated copy but must never call back into locale functions (no listener
@@ -24,10 +25,13 @@ impl Lang {
     pub fn for_locale(name: &str) -> Self {
         let lower = name.to_ascii_lowercase();
         if lower.starts_with("zh") {
+            // Explicit script wins: `zh-Hans-HK` is Simplified despite the
+            // HK region; `zh-Hant-*` is Traditional wherever it appears.
             let traditional = lower.contains("hant")
-                || ["-hk", "-tw", "-mo", "_hk", "_tw", "_mo"]
-                    .iter()
-                    .any(|suffix| lower.ends_with(suffix));
+                || (!lower.contains("hans")
+                    && ["-hk", "-tw", "-mo", "_hk", "_tw", "_mo"]
+                        .iter()
+                        .any(|suffix| lower.ends_with(suffix)));
             if traditional {
                 return Self::En;
             }
@@ -40,7 +44,7 @@ impl Lang {
 /// Session language mode: follow-system default, explicit lock until exit.
 ///
 /// Stateless tools persist nothing; the mode lives in `App` and only decides
-/// which [`Lang`] labels render in (scheme v8 fixed tail).
+/// which [`Lang`] labels render in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum LangMode {
     /// Follow the OS locale (startup + `intl` switches).
@@ -77,26 +81,19 @@ pub fn system_lang() -> Lang {
 /// Returns an empty string when the read fails; the caller falls back to
 /// English and logs. Never panics.
 #[must_use]
-pub(crate) fn system_locale_name() -> String {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Globalization::GetUserDefaultLocaleName;
-        // LOCALE_NAME_MAX_LENGTH (85) including the NUL.
-        let mut buf = [0u16; 85];
-        // SAFETY: buffer sized for the API contract, alive through the call.
-        let written = unsafe { GetUserDefaultLocaleName(&mut buf) };
-        if written <= 0 {
-            return String::new();
-        }
-        let len = (written as usize).min(buf.len());
-        let slice = &buf[..len];
-        let end = slice.iter().position(|&c| c == 0).unwrap_or(len);
-        String::from_utf16_lossy(&slice[..end])
+fn system_locale_name() -> String {
+    use windows::Win32::Globalization::GetUserDefaultLocaleName;
+    // LOCALE_NAME_MAX_LENGTH (85) including the NUL.
+    let mut buf = [0u16; 85];
+    // SAFETY: buffer sized for the API contract, alive through the call.
+    let written = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    if written <= 0 {
+        return String::new();
     }
-    #[cfg(not(windows))]
-    {
-        String::new()
-    }
+    let len = (written as usize).min(buf.len());
+    let slice = &buf[..len];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(len);
+    String::from_utf16_lossy(&slice[..end])
 }
 
 /// Whether a `WM_SETTINGCHANGE` `lParam` announces a locale switch.
@@ -105,23 +102,31 @@ pub(crate) fn system_locale_name() -> String {
 /// any other section (or a null pointer) leaves the language alone.
 #[must_use]
 pub fn is_intl_change(lparam: windows::Win32::Foundation::LPARAM) -> bool {
-    #[cfg(not(windows))]
-    {
-        let _ = lparam;
+    if lparam.0 == 0 {
         return false;
     }
-    #[cfg(windows)]
-    {
-        if lparam.0 == 0 {
-            return false;
+    // SAFETY: while `WM_SETTINGCHANGE` is dispatched, `lParam` is a valid
+    // NUL-terminated wide section name. Read one unit at a time and stop at
+    // the NUL (bounded at 64): never form a slice past the terminator.
+    let base = lparam.0 as *const u16;
+    let mut units = [0u16; 64];
+    let mut len = 0usize;
+    for slot in units.iter_mut() {
+        // SAFETY: within the contract string; the loop breaks at its NUL.
+        let c = unsafe { base.add(len).read() };
+        if c == 0 {
+            break;
         }
-        // SAFETY: the message pump guarantees a valid NUL-terminated section
-        // string while `WM_SETTINGCHANGE` is dispatched; the scan stops at the
-        // first NUL or after 64 units so a hostile pointer cannot run away.
-        let raw = unsafe { std::slice::from_raw_parts(lparam.0 as *const u16, 64) };
-        let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
-        String::from_utf16_lossy(&raw[..end]) == "intl"
+        *slot = c;
+        len += 1;
     }
+    units[..len]
+        == [
+            u16::from(b'i'),
+            u16::from(b'n'),
+            u16::from(b't'),
+            u16::from(b'l'),
+        ]
 }
 
 #[cfg(test)]
@@ -133,6 +138,9 @@ mod tests {
         assert_eq!(Lang::for_locale("zh-CN"), Lang::Zh);
         assert_eq!(Lang::for_locale("zh-SG"), Lang::Zh);
         assert_eq!(Lang::for_locale("ZH-cn"), Lang::Zh);
+        // Explicit Simplified script beats a Traditional region suffix.
+        assert_eq!(Lang::for_locale("zh-Hans-HK"), Lang::Zh);
+        assert_eq!(Lang::for_locale("zh-Hans"), Lang::Zh);
         // Traditional falls back to English (untranslated, see SPEC).
         for name in ["zh-HK", "zh-TW", "zh-MO", "zh-Hant", "zh-Hant-HK"] {
             assert_eq!(Lang::for_locale(name), Lang::En, "{name}");

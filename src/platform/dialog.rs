@@ -48,13 +48,3 @@ pub fn show_autostart_error(
     };
     show_box(&text, MB_OK | MB_ICONWARNING | MB_TOPMOST);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dialog_title_is_tool_name() {
-        assert!(!TITLE.is_null());
-    }
-}

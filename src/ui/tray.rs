@@ -2,7 +2,7 @@
 //!
 //! The tray reuses the exe-embedded icon (`Icon::from_resource(1)`); the
 //! software-rendered monitor glyph below is only a fallback for when the
-//! resource lookup fails (see SPEC for the bitmap-size exemption).
+//! resource lookup fails.
 
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -54,7 +54,7 @@ impl TrayWrapper {
         let handles = build_menu(monitors, autostart, mode, lang, topology);
         let tray = TrayIconBuilder::new()
             .with_icon(load_icon().map_err(TrayError::Icon)?)
-            .with_tooltip(format_tooltip(monitors, lang))
+            .with_tooltip(format_tooltip(monitors, topology, lang))
             .with_menu(Box::new(handles.menu.clone()))
             .with_menu_on_left_click(false)
             .build()
@@ -74,7 +74,7 @@ impl TrayWrapper {
         let handles = build_menu(monitors, autostart, mode, lang, topology);
         self.tray.set_menu(Some(Box::new(handles.menu.clone())));
         self.handles = handles;
-        self.update_tooltip(monitors, lang);
+        self.update_tooltip(monitors, topology, lang);
     }
 
     /// Sync checks in place, rebuilding only when the shape changed.
@@ -92,26 +92,17 @@ impl TrayWrapper {
         {
             self.rebuild_menu(monitors, autostart, mode, lang, topology);
         } else {
-            self.update_tooltip(monitors, lang);
+            self.update_tooltip(monitors, topology, lang);
         }
     }
 
     /// Refresh the one-line status tooltip.
-    pub fn update_tooltip(&self, monitors: &[ConnectedMonitor], lang: Lang) {
-        if let Err(err) = self.tray.set_tooltip(Some(format_tooltip(monitors, lang))) {
+    pub fn update_tooltip(&self, monitors: &[ConnectedMonitor], topology: Topology, lang: Lang) {
+        if let Err(err) = self
+            .tray
+            .set_tooltip(Some(format_tooltip(monitors, topology, lang)))
+        {
             tracing::warn!(error = %err, "tray set_tooltip failed");
-        }
-    }
-
-    /// Reload the tray icon (resource first, software fallback second).
-    pub fn update_icon(&self) {
-        match load_icon() {
-            Ok(icon) => {
-                if let Err(err) = self.tray.set_icon(Some(icon)) {
-                    tracing::warn!(error = %err, "tray set_icon failed");
-                }
-            }
-            Err(err) => tracing::warn!(error = %err, "tray icon reload failed"),
         }
     }
 }

@@ -69,6 +69,12 @@ fn modifiers() -> HOT_KEY_MODIFIERS {
     MOD_CONTROL | MOD_SHIFT
 }
 
+/// Win32 error code from a windows-core `Error` (an HRESULT wrapping it via
+/// `HRESULT_FROM_WIN32`); the plain code is the low word.
+fn win32_code(err: &windows::core::Error) -> i32 {
+    (err.code().0 as u32 & 0xFFFF) as i32
+}
+
 /// RAII guard: unregisters every held hotkey id on drop.
 pub struct HotkeyGuard {
     ids: Vec<i32>,
@@ -108,12 +114,12 @@ pub fn register_all() -> Result<HotkeyGuard, HotkeyError> {
                 // Every combination keeps its own code (drivers can fail them
                 // differently); `code` carries the first for programmatic use.
                 if failed.is_empty() {
-                    code = err.code().0;
+                    code = win32_code(&err);
                 }
                 failed.push(format!(
                     "{} (Win32 error {})",
                     describe_hotkey(id),
-                    err.code().0
+                    win32_code(&err)
                 ));
             }
         }
@@ -170,5 +176,16 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("Ctrl+Shift+Z"), "{text}");
         assert!(text.contains("1409"), "{text}");
+    }
+
+    #[test]
+    fn win32_code_extracts_low_word() {
+        use windows::core::{Error, HRESULT};
+        // HRESULT_FROM_WIN32(1409) must surface as plain 1409, not the
+        // packed negative HRESULT.
+        let wrapped = Error::from_hresult(HRESULT(0x8007_0581u32 as i32));
+        assert_eq!(win32_code(&wrapped), 1409);
+        let plain = Error::from_hresult(HRESULT(5));
+        assert_eq!(win32_code(&plain), 5);
     }
 }

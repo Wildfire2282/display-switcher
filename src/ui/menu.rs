@@ -2,7 +2,7 @@
 //!
 //! Shape (top-down): grayed title `{DisplayName} v{ver}` → separator →
 //! device group (grayed header + monitors) → separator → mode group
-//! (复制 + 拓展) → separator → fixed tail (Refresh Devices → autostart →
+//! (复制 + 扩展) → separator → fixed tail (Refresh Devices → autostart →
 //! language submenu → About → Exit last, no separators inside the tail).
 //! Empty device lists omit the header and the mode-group separator. Only
 //! `menu::id` constants and [`from_id`] live here; business meaning belongs
@@ -35,7 +35,7 @@ pub mod id {
     pub const AUTOSTART: &str = "autostart";
     /// Grayed section header above the monitor list (disabled, never parsed).
     pub const DEVICES_HEADER: &str = "devices_header";
-    /// Language submenu (frozen tail id, audio-switcher reference).
+    /// Language submenu.
     pub const LANGUAGE: &str = "language";
     /// Follow the system language (session mode).
     pub const LANG_SYSTEM: &str = "lang_system";
@@ -190,7 +190,7 @@ pub fn build_menu(
     let _ = menu.append(&title);
     let _ = menu.append(&PredefinedMenuItem::separator());
     // Grayed section header; omitted when the list is empty (a CCD failure
-    // shows the bare tool state, same rule as audio-switcher's headers).
+    // shows the bare tool state).
     if !monitors.is_empty() {
         let devices_header =
             MenuItem::with_id(id::DEVICES_HEADER, tr("devices", lang), false, None);
@@ -361,18 +361,12 @@ mod tests {
                 adapter_low: 1,
                 target_id: 1001,
                 name: "Display 1".to_string(),
-                width: 3840,
-                height: 2160,
-                refresh_hz: 60,
                 is_active: true,
             },
             ConnectedMonitor {
                 adapter_low: 1,
                 target_id: 1002,
                 name: "Display 2".to_string(),
-                width: 2560,
-                height: 1440,
-                refresh_hz: 60,
                 is_active: false,
             },
         ]
@@ -428,7 +422,7 @@ mod tests {
             Lang::Zh,
             Topology::Single,
         );
-        assert!(handles.extend_item.text().starts_with("拓展"));
+        assert!(handles.extend_item.text().starts_with("扩展"));
         assert_eq!(handles.autostart_item.text(), "开机自启");
         assert_eq!(handles.lang_system.text(), "跟随系统");
         let en = build_menu(
@@ -690,7 +684,7 @@ mod tests {
             Lang::Zh,
             Topology::Single,
         );
-        assert!(zh.extend_item.text().starts_with("拓展"));
+        assert!(zh.extend_item.text().starts_with("扩展"));
         let dup_text = zh.menu.items().into_iter().find_map(|kind| match kind {
             muda::MenuItemKind::Check(item) if item.id().0 == id::DUPLICATE => Some(item.text()),
             _ => None,

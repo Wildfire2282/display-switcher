@@ -7,10 +7,17 @@
 /// Maximum label width for menu entries.
 pub(crate) const MAX_LABEL_CHARS: usize = 60;
 
-/// Replace control whitespace with a plain space for UI display.
+/// Replace every control character (CR/LF/TAB/BEL/ESC/DEL/...) with a
+/// plain space for UI display; EDID names are driver-supplied.
 #[must_use]
 pub(crate) fn sanitize_label(name: &str) -> String {
-    name.replace(['\r', '\n', '\t'], " ")
+    if name.chars().any(char::is_control) {
+        name.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect()
+    } else {
+        name.to_string()
+    }
 }
 
 /// Truncate `raw` to `max_chars` characters, sanitizing first.
@@ -42,6 +49,10 @@ mod tests {
     #[test]
     fn sanitizes_control_chars() {
         assert_eq!(truncate_label("A\nB\rC\tD", MAX_LABEL_CHARS), "A B C D");
+        assert_eq!(
+            truncate_label("A\u{7}B\u{1b}C\u{7f}D", MAX_LABEL_CHARS),
+            "A B C D"
+        );
     }
 
     #[test]

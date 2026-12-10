@@ -27,12 +27,6 @@ pub struct ConnectedMonitor {
     pub target_id: u32,
     /// Friendly name from EDID, or a positional fallback.
     pub name: String,
-    /// Preferred (native) resolution and refresh rate.
-    pub width: u32,
-    /// Preferred (native) resolution and refresh rate.
-    pub height: u32,
-    /// Preferred refresh rate in Hz.
-    pub refresh_hz: u32,
     /// Whether this target currently receives a signal.
     pub is_active: bool,
 }
@@ -61,7 +55,7 @@ pub enum DisplayError {
 ///
 /// `Single` lights one target; `Duplicate` clones one source onto every lit
 /// target; `Extend` spans distinct sources. The menu checks exactly one mode
-/// item from this value (scheme §5.1 exclusive group).
+/// item from this value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Topology {
     /// One monitor lit, the rest dark.
@@ -78,14 +72,18 @@ pub enum Topology {
 fn describe_code(code: i32) -> &'static str {
     match code {
         0 => "success",
-        // ERROR_SUCCESS / ERROR_ACCESS_DENIED / ERROR_GEN_FAILURE / ERROR_BAD_CONFIGURATION
+        // ERROR_ACCESS_DENIED
         5 => "access denied (may need admin rights or the driver blocked it)",
+        // ERROR_GEN_FAILURE
         31 => "device failure (generic driver error)",
-        122 => "buffer too small (internal retry should cover this; please report)",
-        164 => "no usable display path (target unreachable)",
-        // ERROR_INVALID_PARAMETER / ERROR_NOT_SUPPORTED
-        87 => "invalid parameter (topology rejected by the driver)",
+        // ERROR_NOT_SUPPORTED
         50 => "request not supported (driver refused this topology)",
+        // ERROR_INVALID_PARAMETER
+        87 => "invalid parameter (topology rejected by the driver)",
+        // ERROR_INSUFFICIENT_BUFFER
+        122 => "buffer too small (internal retry should cover this; please report)",
+        // ERROR_BAD_CONFIGURATION
+        164 => "no usable display path (target unreachable)",
         _ => "unknown error",
     }
 }
@@ -108,7 +106,7 @@ fn invalid_index() -> DisplayError {
 ///
 /// Returns [`DisplayError::QueryFailed`] when the CCD query fails.
 pub fn enumerate_monitors() -> Result<Vec<ConnectedMonitor>, DisplayError> {
-    let (paths, modes) = query_paths(QDC_ALL_PATHS)?;
+    let (paths, _) = query_paths(QDC_ALL_PATHS)?;
     // `paths.len()` is known: pre-size instead of regrowing per refresh.
     let mut monitors = Vec::with_capacity(paths.len());
     let mut seen = std::collections::HashSet::with_capacity(paths.len());
@@ -122,7 +120,6 @@ pub fn enumerate_monitors() -> Result<Vec<ConnectedMonitor>, DisplayError> {
             continue;
         }
 
-        let (w, h, refresh) = target_resolution_and_refresh(p, &modes);
         // Lazily allocated: EDID usually names the monitor, so most refreshes
         // must not pay for a fallback string per path.
         let name =
@@ -137,9 +134,6 @@ pub fn enumerate_monitors() -> Result<Vec<ConnectedMonitor>, DisplayError> {
             adapter_low: key.0,
             target_id: key.1,
             name,
-            width: w,
-            height: h,
-            refresh_hz: refresh,
             is_active,
         });
     }
@@ -187,45 +181,47 @@ pub fn switch_to_single(adapter_low: u32, target_id: u32) -> Result<(), DisplayE
                 .position(|p| key_matches(p) && p.targetInfo.targetAvailable.as_bool())
         })
         .ok_or(DisplayError::TargetNotFound(adapter_low, target_id))?;
-    let (width, height, _) = target_resolution_and_refresh(&paths[chosen_idx], &modes);
-
-    // Pin the source mode to the target's native resolution at origin (0,0).
-    let src_idx = match modes.iter().position(|m| {
-        m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE && m.id == paths[chosen_idx].sourceInfo.id
-    }) {
-        Some(idx) => {
-            // `infoType` was just checked to be SOURCE, so the mode slot holds
-            // `sourceMode`; the index is in bounds by construction.
-            modes[idx].Anonymous.sourceMode.width = width;
-            modes[idx].Anonymous.sourceMode.height = height;
-            modes[idx].Anonymous.sourceMode.position.x = 0;
-            modes[idx].Anonymous.sourceMode.position.y = 0;
-            idx
-        }
-        None => {
-            let mut src_mode = DISPLAYCONFIG_MODE_INFO {
-                infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-                adapterId: paths[chosen_idx].sourceInfo.adapterId,
-                id: paths[chosen_idx].sourceInfo.id,
-                ..Default::default()
-            };
-            // `infoType` is SOURCE, so the mode slot holds `sourceMode`.
-            src_mode.Anonymous.sourceMode.width = width;
-            src_mode.Anonymous.sourceMode.height = height;
-            src_mode.Anonymous.sourceMode.position.x = 0;
-            src_mode.Anonymous.sourceMode.position.y = 0;
-            src_mode.Anonymous.sourceMode.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
-            let idx = modes.len();
-            modes.push(src_mode);
-            idx
-        }
-    };
-    // `modeInfoIdx` is a plain u32 slot with no aliasing. Counts come from the
-    // same query, so truncation is impossible in practice; a failure surfaces
-    // as `ApplyFailed` (the driver rejects the out-of-range index) instead of
-    // a silently wrapped topology.
-    paths[chosen_idx].sourceInfo.Anonymous.modeInfoIdx =
-        u32::try_from(src_idx).map_err(|_| invalid_index())?;
+    // Pin the source mode to the target's native resolution at origin (0,0)
+    // when one is known. Unknown resolution keeps the existing source mode
+    // instead of inventing a fabricated one.
+    if let Some((width, height)) = target_resolution(&paths[chosen_idx], &modes) {
+        let src_idx = match modes.iter().position(|m| {
+            m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE
+                && m.id == paths[chosen_idx].sourceInfo.id
+        }) {
+            Some(idx) => {
+                // `infoType` was just checked to be SOURCE, so the mode slot
+                // holds `sourceMode`; the index is in bounds by construction.
+                modes[idx].Anonymous.sourceMode.width = width;
+                modes[idx].Anonymous.sourceMode.height = height;
+                modes[idx].Anonymous.sourceMode.position.x = 0;
+                modes[idx].Anonymous.sourceMode.position.y = 0;
+                idx
+            }
+            None => {
+                let mut src_mode = DISPLAYCONFIG_MODE_INFO {
+                    infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+                    adapterId: paths[chosen_idx].sourceInfo.adapterId,
+                    id: paths[chosen_idx].sourceInfo.id,
+                    ..Default::default()
+                };
+                // `infoType` is SOURCE, so the mode slot holds `sourceMode`.
+                src_mode.Anonymous.sourceMode.width = width;
+                src_mode.Anonymous.sourceMode.height = height;
+                src_mode.Anonymous.sourceMode.position.x = 0;
+                src_mode.Anonymous.sourceMode.position.y = 0;
+                src_mode.Anonymous.sourceMode.pixelFormat = DISPLAYCONFIG_PIXELFORMAT_32BPP;
+                let idx = modes.len();
+                modes.push(src_mode);
+                idx
+            }
+        };
+        // `modeInfoIdx` is a plain u32 slot with no aliasing. Counts come from
+        // the same query, so truncation is impossible in practice; a failure
+        // surfaces as `ApplyFailed` instead of a silently wrapped topology.
+        paths[chosen_idx].sourceInfo.Anonymous.modeInfoIdx =
+            u32::try_from(src_idx).map_err(|_| invalid_index())?;
+    }
 
     // Repair a dangling target-mode index from the preferred EDID mode.
     // SAFETY: reads the mode-index slot the CCD API maintains.
@@ -483,35 +479,24 @@ fn target_preferred_info(
     if ret == 0 { Some(pref) } else { None }
 }
 
-fn target_resolution_and_refresh(
+/// Native resolution of a target: preferred EDID mode first, then the
+/// active source mode. None when the driver reports neither — callers
+/// must not invent a resolution in that case.
+fn target_resolution(
     path: &DISPLAYCONFIG_PATH_INFO,
     modes: &[DISPLAYCONFIG_MODE_INFO],
-) -> (u32, u32, u32) {
+) -> Option<(u32, u32)> {
     if let Some(pref) = target_preferred_info(path) {
         let cx = pref.targetMode.targetVideoSignalInfo.activeSize.cx;
         let cy = pref.targetMode.targetVideoSignalInfo.activeSize.cy;
-        let v_num = pref.targetMode.targetVideoSignalInfo.vSyncFreq.Numerator;
-        let v_den = pref.targetMode.targetVideoSignalInfo.vSyncFreq.Denominator;
-        let refresh = std::num::NonZeroU32::new(v_den)
-            .map(|den| {
-                // `u64` math cannot overflow on `u32` driver inputs; the clamp
-                // keeps the `refresh_hz > 0` invariant (a zero numerator means
-                // "unknown", reported as 1 Hz, never 0).
-                let q = (u64::from(v_num) + u64::from(den.get()) / 2) / u64::from(den.get());
-                u32::try_from(q.clamp(1, u64::from(u32::MAX))).unwrap_or(u32::MAX)
-            })
-            .unwrap_or(60);
         if cx > 0 && cy > 0 {
-            return (cx, cy, refresh);
+            return Some((cx, cy));
         }
         if pref.width > 0 && pref.height > 0 {
-            return (pref.width, pref.height, refresh);
+            return Some((pref.width, pref.height));
         }
     }
-    if let Some((w, h)) = source_resolution(modes, path) {
-        return (w, h, 60);
-    }
-    (1920, 1080, 60)
+    source_resolution(modes, path).filter(|&(w, h)| w > 0 && h > 0)
 }
 
 fn source_resolution(
@@ -558,8 +543,6 @@ mod tests {
         let monitors = enumerate_monitors().expect("monitor enumeration must succeed");
         assert!(!monitors.is_empty(), "machine must have a monitor");
         for m in &monitors {
-            assert!(m.width > 0 && m.height > 0);
-            assert!(m.refresh_hz > 0);
             assert!(!m.name.is_empty());
         }
         let mut keys: Vec<_> = monitors

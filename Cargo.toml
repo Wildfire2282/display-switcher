@@ -17,12 +17,9 @@ path = "src/lib.rs"
 [dependencies]
 tray-icon = "0.24.2"
 muda = "0.19.3"
-single-instance = "0.3.3"
-auto-launch = "0.6.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 thiserror = "2.0"
-serde = { version = "1.0", features = ["derive"] }
 
 [dependencies.windows]
 version = "0.62.2"
@@ -32,7 +29,9 @@ features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_Devices_Display",
   "Win32_System_Threading",
-  # Used only by the legacy autostart-key migration cleanup (see platform::autostart).
+  # Used only by platform::instance (CreateMutexW attributes type).
+  "Win32_Security",
+  # Used only by platform::autostart (direct Run-key implementation).
   "Win32_System_Registry",
   # Used only by platform::shell::open_url (ShellExecuteW).
   "Win32_UI_Shell",
@@ -78,4 +77,3 @@ opt-level = 2
 inherits = "release"
 debug = true
 strip = false
-panic = "unwind"

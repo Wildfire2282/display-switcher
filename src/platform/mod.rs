@@ -3,6 +3,7 @@
 //! `app` and `ui` call in through these typed boundaries, never raw Win32.
 
 pub mod autostart;
+pub(crate) mod ccd;
 pub mod dialog;
 pub mod instance;
 pub mod locale;

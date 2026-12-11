@@ -116,7 +116,8 @@ fn pump_timeout_ms(burst_at: Option<Instant>, now: Instant) -> u32 {
 
 /// Application runtime state; `tray` drops with `App` (menu handles drop
 /// before the icon itself, leaving no notification-area residue).
-pub struct App {
+pub struct App<B: DisplayBackend = CcdBackend> {
+    backend: B,
     tray: Option<TrayWrapper>,
     hotkeys: Option<HotkeyGuard>,
     autostart: AutostartState,
@@ -131,7 +132,7 @@ pub struct App {
     should_exit: bool,
 }
 
-impl std::fmt::Debug for App {
+impl<B: DisplayBackend> std::fmt::Debug for App<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("App")
             .field("hotkeys_registered", &self.hotkeys.is_some())
@@ -159,11 +160,21 @@ pub enum RunError {
     Pump(#[from] crate::platform::pump::PumpError),
 }
 
-impl App {
-    /// Fresh runtime; heavy init (hotkeys, tray) happens in [`App::run`].
+impl App<CcdBackend> {
+    /// Fresh runtime with the real CCD backend; heavy init (hotkeys, tray)
+    /// happens in [`App::run`].
     #[must_use]
     pub fn new() -> Self {
+        Self::with_backend(CcdBackend)
+    }
+}
+
+impl<B: DisplayBackend> App<B> {
+    /// Create an `App` with an injected backend (tests use the mock).
+    #[must_use]
+    pub fn with_backend(backend: B) -> Self {
         Self {
+            backend,
             tray: None,
             hotkeys: None,
             autostart: AutostartState::Unknown("not probed yet".to_string()),
@@ -197,7 +208,7 @@ impl App {
         self.lang = system_lang();
         // A CCD failure must not look healthy: warn with the code, keep the
         // (empty) list and default topology, UI shows the bare tool state.
-        match domain::snapshot() {
+        match self.backend.snapshot() {
             Ok((monitors, topology)) => {
                 self.monitors = monitors;
                 self.topology = topology;
@@ -236,8 +247,8 @@ impl App {
     fn on_hotkey(&mut self, id: i32) {
         match hotkey::action_for_hotkey(id) {
             Some(HotkeyAction::MonitorIndex(index)) => {
-                let result =
-                    domain::monitor_at(&self.monitors, index).and_then(domain::switch_to_single);
+                let result = monitor_at(&self.monitors, index)
+                    .and_then(|key| self.backend.switch_to_single(key));
                 self.finish(result, hotkey::describe_hotkey(id));
             }
             Some(HotkeyAction::Extend) => self.handle(Action::Extend),
@@ -282,7 +293,7 @@ impl App {
         }
     }
 
-    fn finish(&mut self, result: Result<(), domain::DisplayError>, label: &str) {
+    fn finish(&mut self, result: Result<(), DisplayError>, label: &str) {
         match result {
             Ok(()) => self.refresh_ui(),
             Err(err) => show_error(&format!("{label} failed: {err}")),
@@ -292,16 +303,19 @@ impl App {
     fn handle(&mut self, action: Action) {
         match action {
             Action::Single(key) => {
-                self.finish(
-                    domain::switch_to_single(key),
-                    tr(Key::SingleDisplay, self.lang),
-                );
+                let label = tr(Key::SingleDisplay, self.lang);
+                let result = self.backend.switch_to_single(key);
+                self.finish(result, label);
             }
             Action::Extend => {
-                self.finish(domain::switch_to_extend(), tr(Key::Extend, self.lang));
+                let label = tr(Key::Extend, self.lang);
+                let result = self.backend.switch_to_extend();
+                self.finish(result, label);
             }
             Action::Duplicate => {
-                self.finish(domain::switch_to_duplicate(), tr(Key::Duplicate, self.lang));
+                let label = tr(Key::Duplicate, self.lang);
+                let result = self.backend.switch_to_duplicate();
+                self.finish(result, label);
             }
             Action::Refresh => self.refresh_ui(),
             Action::AutostartToggle => {
@@ -366,7 +380,7 @@ impl App {
         // One CCD query refreshes list and topology together. On failure
         // keep the stale pair (a blind empty list would uncheck the live
         // monitor); the warn carries the CCD code for triage.
-        match domain::snapshot() {
+        match self.backend.snapshot() {
             Ok((monitors, topology)) => {
                 self.monitors = monitors;
                 self.topology = topology;
@@ -392,9 +406,9 @@ impl App {
     }
 }
 
-impl Default for App {
+impl<B: DisplayBackend + Default> Default for App<B> {
     fn default() -> Self {
-        Self::new()
+        Self::with_backend(B::default())
     }
 }
 

@@ -3,6 +3,7 @@
 **/*.rs.bk
 
 # Build outputs (single-file delivery: the exe ships via Releases, never git)
+/dist/
 /*.exe
 **/*.exe
 **/*.pdb

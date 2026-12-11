@@ -70,6 +70,7 @@ pub mod id {
 
 /// Parsed menu identity; `app::Action` maps from this (ui owns no semantics).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MenuId {
     /// Title row (non-clickable; clicks should not reach here).
     Title,
@@ -148,6 +149,10 @@ fn set_enabled(item: &CheckMenuItem, tracked: &mut bool, want: bool) {
 }
 
 /// Handles keeping the menu alive plus the keys needed for in-place sync.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each *_checked/*_enabled bool mirrors one menu item's last-sent Win32 state; the items are independent, not modes"
+)]
 pub struct MenuHandles {
     /// The menu itself; must stay alive while the tray shows it.
     pub menu: Menu,
@@ -175,6 +180,16 @@ pub struct MenuHandles {
     lang_system: CheckMenuItem,
     lang_zh: CheckMenuItem,
     lang_en: CheckMenuItem,
+}
+
+impl std::fmt::Debug for MenuHandles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MenuHandles")
+            .field("monitors", &self.monitor_keys.len())
+            .field("lang_mode", &self.lang_mode)
+            .field("lang", &self.lang)
+            .finish_non_exhaustive()
+    }
 }
 
 fn build_monitor_entries(
@@ -208,6 +223,10 @@ fn build_monitor_entries(
 /// `lang` (baked; a language/mode change must rebuild, see `sync_state`).
 /// Checks on the language submenu follow `mode`, never the effective `lang`;
 /// device/mode checks follow `topology`.
+/// # Panics
+///
+/// Panics when muda cannot create a menu item (OS handle exhaustion);
+/// construction has no other failure path by design.
 #[must_use]
 pub fn build_menu(state: UiState<'_>) -> MenuHandles {
     let UiState {

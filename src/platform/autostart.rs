@@ -30,6 +30,7 @@ pub const RUN_VALUE_NAME: &str = "DisplaySwitcher";
 
 /// Autostart backend failure.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum AutostartError {
     /// The current executable path cannot be determined.
     #[error("cannot determine executable path")]
@@ -41,6 +42,7 @@ pub enum AutostartError {
 
 /// Readable autostart state; `Unknown` carries the diagnostic detail.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AutostartState {
     /// Run entry present and not disabled in Task Manager.
     Enabled,

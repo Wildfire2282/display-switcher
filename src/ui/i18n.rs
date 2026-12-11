@@ -11,6 +11,7 @@ use crate::platform::locale::Lang;
 /// Every user-visible string key. Add a variant here and both languages in
 /// [`tr`]; there is no stringly-typed fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Key {
     /// Refresh Devices menu entry.
     Refresh,

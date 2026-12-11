@@ -15,6 +15,7 @@ const ALLOWED_HOSTS: &[&str] = &["github.com"];
 
 /// URL parse/validation failure.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum UrlError {
     /// URL has no `https` scheme (or no parseable scheme at all).
     #[error("unsupported URL scheme (only https is allowed)")]

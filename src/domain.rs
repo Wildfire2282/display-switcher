@@ -61,6 +61,7 @@ const PATH_ACTIVE: u32 = 0x1;
 
 /// Every display failure surfaces through this type; nothing is swallowed.
 #[derive(Debug, PartialEq, Eq, Error)]
+#[non_exhaustive]
 pub enum DisplayError {
     /// `QueryDisplayConfig` / buffer sizing failed.
     #[error("failed to query display configuration (code={code}, {})", describe_code(*code as i32))]
@@ -95,6 +96,7 @@ pub enum DisplayError {
 /// target; `Extend` spans distinct sources. The menu checks exactly one mode
 /// item from this value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Topology {
     /// One monitor lit, the rest dark.
     Single,

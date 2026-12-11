@@ -2,7 +2,7 @@
 name = "display-switcher"
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.92"
 description = "Lightweight Windows tray tool to quickly switch between connected monitors and extended desktop."
 repository = "https://github.com/Wildfire2282/display-switcher"
 readme = "README.md"
@@ -15,37 +15,39 @@ name = "display_switcher"
 path = "src/lib.rs"
 
 [dependencies]
-tray-icon = "0.24.2"
-muda = "0.19.3"
-tracing = "0.1"
+tray-icon = { version = "0.28", default-features = false }
+muda = { version = "0.22", default-features = false }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 thiserror = "2.0"
 
-[dependencies.windows]
-version = "0.62.2"
+# Windows is the only supported target (see lib.rs): the `windows` crate is
+# target-gated, and tray-icon/muda run without their Linux default backends.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101.0"
 features = [
-  "Win32_Foundation",
-  "Win32_UI_WindowsAndMessaging",
-  "Win32_UI_Input_KeyboardAndMouse",
-  "Win32_Devices_Display",
-  "Win32_System_Threading",
-  # Used only by platform::instance (CreateMutexW attributes type).
-  "Win32_Security",
-  # Used only by platform::autostart (direct Run-key implementation).
-  "Win32_System_Registry",
-  # Used only by platform::shell::open_url (ShellExecuteW).
-  "Win32_UI_Shell",
-  # Used only by platform::locale::system_locale_name (GetUserDefaultLocaleName).
-  "Win32_Globalization",
+  "Win32_Foundation", # HWND/WPARAM/LPARAM/LRESULT, WIN32_ERROR (pump, dialog, domain)
+  "Win32_UI_WindowsAndMessaging", # MessageBoxW, pump/wait/quit (dialog, pump)
+  "Win32_UI_Input_KeyboardAndMouse", # RegisterHotKey/UnregisterHotKey (hotkey)
+  "Win32_Devices_Display", # CCD paths/modes/topology (display backend)
+  "Win32_System_Threading", # CreateMutexW/CloseHandle (single instance)
+  "Win32_Security", # SECURITY_ATTRIBUTES in CreateMutexW's signature (single instance)
+  "Win32_System_Registry", # Run value + StartupApproved marker (autostart)
+  "Win32_UI_Shell", # ShellExecuteW for open_url (shell)
+  "Win32_Globalization", # GetUserDefaultLocaleName (locale)
 ]
 
 [build-dependencies]
-embed-manifest = "1.4"
-winres = "0.1.12"
+# One resource compiler (icon + VERSIONINFO + DPI manifest from a generated
+# .rc) replacing the previous winres + embed-manifest pair.
+embed-resource = "3.0"
 
 [lints.rust]
 unexpected_cfgs = "warn"
 missing_docs = "warn"
 unsafe_op_in_unsafe_fn = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
 
 [lints.clippy]
 correctness = { level = "deny", priority = 1 }
@@ -56,13 +58,46 @@ perf = { level = "warn", priority = 1 }
 pedantic = { level = "allow", priority = -1 }
 nursery = { level = "allow", priority = -1 }
 cargo = { level = "warn", priority = -1 }
+# Selective pedantic lints, each brought to zero before being switched on:
+# they catch an undocumented failure mode, a dropped diagnostic or an
+# ambiguous `Option` shape. The rest of `pedantic` stays off on purpose.
+assigning_clones = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+must_use_candidate = "warn"
+ref_option = "warn"
+ref_as_ptr = "warn"
+# Restriction group, but it is exactly the rule the code already follows:
+# every `unsafe` block carries a `// SAFETY:` comment saying why it is sound.
+undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"
+wildcard_imports = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+dbg_macro = "warn"
+todo = "warn"
+clone_on_ref_ptr = "warn"
+rc_buffer = "warn"
+struct_excessive_bools = "warn"
+panic_in_result_fn = "warn"
+missing_assert_message = "warn"
+redundant_clone = "warn"
+string_add = "warn"
+fn_params_excessive_bools = "warn"
+exhaustive_enums = "warn"
 
 [profile.release]
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = true
-panic = "unwind"
+# Nothing here uses `catch_unwind`, so there is nothing to unwind for: the
+# panic hook reports and exits, and `abort` drops the unwinding tables.
+# Consequence: `cargo test --release` is not supported; the gate runs the
+# debug tests.
+panic = "abort"
 incremental = false
 overflow-checks = true
 

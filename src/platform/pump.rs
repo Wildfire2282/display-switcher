@@ -16,6 +16,7 @@ use crate::platform::locale::is_intl_change;
 
 /// A classified thread-queue message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PumpEvent {
     /// `WM_HOTKEY` with its registration id.
     Hotkey(i32),

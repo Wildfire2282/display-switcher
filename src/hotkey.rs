@@ -21,6 +21,7 @@ const VK_C: u32 = 0x43;
 
 /// Hotkey registration failure.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum HotkeyError {
     /// One or more combinations are already taken; each entry carries its own
     /// Win32 error, and `code` repeats the first for programmatic use
@@ -36,6 +37,7 @@ pub enum HotkeyError {
 
 /// Meaning of a hotkey id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HotkeyAction {
     /// Switch to the monitor at this 0-based slot.
     MonitorIndex(usize),
@@ -76,6 +78,7 @@ fn win32_code(err: &windows::core::Error) -> i32 {
 }
 
 /// RAII guard: unregisters every held hotkey id on drop.
+#[derive(Debug)]
 pub struct HotkeyGuard {
     ids: Vec<i32>,
 }

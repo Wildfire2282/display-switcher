@@ -12,6 +12,7 @@ use windows::core::PCWSTR;
 
 /// Single-instance acquisition failure (ACL/namespace creation errors).
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum InstanceError {
     /// The OS mutex primitive could not be created.
     #[error("failed to create single-instance mutex: {0}")]
@@ -21,6 +22,14 @@ pub enum InstanceError {
 /// RAII guard holding the single-instance mutex; released on drop.
 pub struct SingleInstanceGuard {
     handle: HANDLE,
+}
+
+impl std::fmt::Debug for SingleInstanceGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SingleInstanceGuard")
+            .field("handle", &self.handle.0)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Drop for SingleInstanceGuard {
@@ -51,7 +60,10 @@ impl SingleInstanceGuard {
                 let win32 = (err.code().0 as u32 & 0xFFFF) as i32;
                 InstanceError::CreationFailed(std::io::Error::from_raw_os_error(win32))
             })?;
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // SAFETY: `GetLastError` reads the calling thread's last-error code
+        // set by the `CreateMutexW` call above; it takes no arguments.
+        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+        if already_exists {
             // SAFETY: `handle` is a valid mutex handle owned by this call.
             let _ = unsafe { CloseHandle(handle) };
             return Ok(None);

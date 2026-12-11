@@ -39,6 +39,7 @@ fn is_left_click_refresh(
 
 /// User-intent actions; menu ids and hotkeys both map into this enum.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Action {
     /// Manual device refresh (sleep-resume/callback-loss fallback).
     Refresh,
@@ -130,8 +131,25 @@ pub struct App {
     should_exit: bool,
 }
 
+impl std::fmt::Debug for App {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("App")
+            .field("hotkeys_registered", &self.hotkeys.is_some())
+            .field("tray_built", &self.tray.is_some())
+            .field("autostart", &self.autostart)
+            .field("monitors", &self.monitors)
+            .field("topology", &self.topology)
+            .field("lang_mode", &self.lang_mode)
+            .field("lang", &self.lang)
+            .field("burst_pending", &self.burst_at.is_some())
+            .field("should_exit", &self.should_exit)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Fatal errors from [`App::run`], surfaced by `main` as a critical dialog.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum RunError {
     /// Tray icon/menu construction failed.
     #[error("failed to create tray icon: {0}")]

@@ -10,6 +10,7 @@
 
 /// UI language: Simplified Chinese on Chinese systems, English otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Lang {
     /// Simplified-Chinese locales.
     Zh,
@@ -46,6 +47,7 @@ impl Lang {
 /// Stateless tools persist nothing; the mode lives in `App` and only decides
 /// which [`Lang`] labels render in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum LangMode {
     /// Follow the OS locale (startup + `intl` switches).
     #[default]

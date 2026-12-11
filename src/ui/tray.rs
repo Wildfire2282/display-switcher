@@ -1,7 +1,7 @@
 //! Tray icon wrapper with the single `TrayWrapper` naming set.
 //!
 //! The tray reuses the exe-embedded icon (`Icon::from_resource(1)`, set by
-//! `build.rs` via winres). There is deliberately no software-rendered
+//! `build.rs` via `embed-resource`). There is deliberately no software-rendered
 //! fallback: the resource is embedded in every build this crate produces,
 //! and a missing icon is a build defect that must surface as an error,
 //! not as an untested degraded glyph.
@@ -20,8 +20,18 @@ pub struct TrayWrapper {
     tooltip: String,
 }
 
+impl std::fmt::Debug for TrayWrapper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrayWrapper")
+            .field("handles", &self.handles)
+            .field("tooltip", &self.tooltip)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Tray build failure (icon creation only; menus are infallible).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum TrayError {
     /// The tray icon resource could not be loaded.
     #[error("failed to load tray icon")]

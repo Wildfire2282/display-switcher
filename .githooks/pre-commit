@@ -1,0 +1,10 @@
+#!/bin/sh
+# Fast commit feedback: formatting, manifest and the unit/architecture tests.
+#
+# Clippy and packaging belong to the push hook and CI, which run the full
+# gate; this tier only needs to catch a broken build before it lands. Never
+# the live-registry step: a commit must not write the machine's real
+# autostart entry. Install once per clone with
+# `git config core.hooksPath .githooks` (see AGENTS.md).
+root=$(git rev-parse --show-toplevel)
+exec pwsh -NoProfile -File "$root/scripts/smoke.ps1" -Fast

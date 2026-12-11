@@ -31,5 +31,4 @@ Desktop.ini
 !.env.example
 
 # Local reference checklists (not part of repo)
-references/
-AGENTS.md
+/references/

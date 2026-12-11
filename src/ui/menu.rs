@@ -130,12 +130,41 @@ fn monitor_label(name: &str, hotkey_id: Option<i32>) -> String {
     }
 }
 
+/// `set_checked` only when the value differs from what Win32 was last
+/// given, so an unchanged refresh issues no menu calls at all.
+fn set_check(item: &CheckMenuItem, tracked: &mut bool, want: bool) {
+    if *tracked != want {
+        item.set_checked(want);
+        *tracked = want;
+    }
+}
+
+/// `set_enabled` only on change (see `set_check`).
+fn set_enabled(item: &CheckMenuItem, tracked: &mut bool, want: bool) {
+    if *tracked != want {
+        item.set_enabled(want);
+        *tracked = want;
+    }
+}
+
 /// Handles keeping the menu alive plus the keys needed for in-place sync.
 pub struct MenuHandles {
     /// The menu itself; must stay alive while the tray shows it.
     pub menu: Menu,
     monitor_keys: Vec<(MonitorKey, String)>,
     monitor_items: Vec<CheckMenuItem>,
+    /// Checked state last sent to Win32 per monitor item (parallel to
+    /// `monitor_items`, seeded at build); sync re-sends only on change.
+    monitor_checked: Vec<bool>,
+    duplicate_checked: bool,
+    duplicate_enabled: bool,
+    extend_checked: bool,
+    extend_enabled: bool,
+    autostart_checked: bool,
+    autostart_enabled: bool,
+    lang_system_checked: bool,
+    lang_zh_checked: bool,
+    lang_en_checked: bool,
     extend_item: CheckMenuItem,
     duplicate_item: CheckMenuItem,
     autostart_item: CheckMenuItem,
@@ -289,14 +318,27 @@ pub fn build_menu(state: UiState<'_>) -> MenuHandles {
         menu,
         monitor_keys,
         monitor_items,
+        monitor_checked: monitors
+            .iter()
+            .map(|m| topology == Topology::Single && m.is_active)
+            .collect(),
         duplicate_item,
+        duplicate_checked: topology == Topology::Duplicate,
+        duplicate_enabled: monitors.len() >= 2,
         extend_item,
+        extend_checked: topology == Topology::Extend,
+        extend_enabled: monitors.len() >= 2,
         autostart_item,
+        autostart_checked,
+        autostart_enabled,
         lang_mode: mode,
         lang,
         lang_system,
+        lang_system_checked: mode == LangMode::System,
         lang_zh,
+        lang_zh_checked: mode == LangMode::Zh,
         lang_en,
+        lang_en_checked: mode == LangMode::En,
     }
 }
 
@@ -305,7 +347,7 @@ impl MenuHandles {
     /// the device shape changed (add/remove/reorder/rename/language/mode) and
     /// the caller must rebuild.
     #[must_use]
-    pub fn sync_state(&self, state: UiState<'_>) -> bool {
+    pub fn sync_state(&mut self, state: UiState<'_>) -> bool {
         let UiState {
             monitors,
             autostart,
@@ -326,31 +368,65 @@ impl MenuHandles {
             }
         }
         let single = topology == Topology::Single;
-        for (item, m) in self.monitor_items.iter().zip(monitors.iter()) {
-            item.set_checked(single && m.is_active);
+        // Change-only setters: a refresh with the same topology/autostart
+        // (the common left-click case) issues no Win32 menu calls.
+        for (checked, (item, m)) in self
+            .monitor_checked
+            .iter_mut()
+            .zip(self.monitor_items.iter().zip(monitors.iter()))
+        {
+            set_check(item, checked, single && m.is_active);
         }
-        self.duplicate_item
-            .set_checked(topology == Topology::Duplicate);
-        self.duplicate_item.set_enabled(monitors.len() >= 2);
-        self.extend_item.set_checked(topology == Topology::Extend);
-        self.extend_item.set_enabled(monitors.len() >= 2);
-        match autostart {
-            AutostartState::Enabled => {
-                self.autostart_item.set_enabled(true);
-                self.autostart_item.set_checked(true);
-            }
-            AutostartState::Disabled => {
-                self.autostart_item.set_enabled(true);
-                self.autostart_item.set_checked(false);
-            }
-            AutostartState::Unknown(_) => {
-                self.autostart_item.set_enabled(false);
-                self.autostart_item.set_checked(false);
-            }
-        }
-        self.lang_system.set_checked(mode == LangMode::System);
-        self.lang_zh.set_checked(mode == LangMode::Zh);
-        self.lang_en.set_checked(mode == LangMode::En);
+        set_check(
+            &self.duplicate_item,
+            &mut self.duplicate_checked,
+            topology == Topology::Duplicate,
+        );
+        set_enabled(
+            &self.duplicate_item,
+            &mut self.duplicate_enabled,
+            monitors.len() >= 2,
+        );
+        set_check(
+            &self.extend_item,
+            &mut self.extend_checked,
+            topology == Topology::Extend,
+        );
+        set_enabled(
+            &self.extend_item,
+            &mut self.extend_enabled,
+            monitors.len() >= 2,
+        );
+        let (autostart_checked, autostart_enabled) = match autostart {
+            AutostartState::Enabled => (true, true),
+            AutostartState::Disabled => (false, true),
+            AutostartState::Unknown(_) => (false, false),
+        };
+        set_check(
+            &self.autostart_item,
+            &mut self.autostart_checked,
+            autostart_checked,
+        );
+        set_enabled(
+            &self.autostart_item,
+            &mut self.autostart_enabled,
+            autostart_enabled,
+        );
+        set_check(
+            &self.lang_system,
+            &mut self.lang_system_checked,
+            mode == LangMode::System,
+        );
+        set_check(
+            &self.lang_zh,
+            &mut self.lang_zh_checked,
+            mode == LangMode::Zh,
+        );
+        set_check(
+            &self.lang_en,
+            &mut self.lang_en_checked,
+            mode == LangMode::En,
+        );
         true
     }
 }
@@ -474,7 +550,7 @@ mod tests {
     fn sync_state_updates_checks_without_rebuild() {
         use crate::domain::Topology;
         use crate::platform::LangMode;
-        let handles = build_menu(
+        let mut handles = build_menu(
             &monitors(),
             &AutostartState::Disabled,
             LangMode::System,
@@ -500,7 +576,7 @@ mod tests {
     fn sync_state_requests_rebuild_on_shape_change() {
         use crate::domain::Topology;
         use crate::platform::LangMode;
-        let handles = build_menu(
+        let mut handles = build_menu(
             &monitors(),
             &AutostartState::Disabled,
             LangMode::System,
@@ -531,7 +607,7 @@ mod tests {
     fn sync_state_requests_rebuild_on_language_change() {
         use crate::domain::Topology;
         use crate::platform::LangMode;
-        let handles = build_menu(
+        let mut handles = build_menu(
             &monitors(),
             &AutostartState::Disabled,
             LangMode::System,

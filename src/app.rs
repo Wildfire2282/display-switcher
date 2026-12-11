@@ -1,6 +1,7 @@
 //! Runtime: `Action` dispatch plus the tray message pump.
 //!
-//! The pump waits on `platform::pump` (200ms) and drains classified
+//! The pump blocks on `platform::pump` until input arrives (or the
+//! debounce deadline, when a burst is pending) and drains classified
 //! events; display-change bursts coalesce through a 100ms debounce into
 //! exactly one update per burst. All raw Win32 pump calls live in
 //! `platform::pump`; this module owns policy only.
@@ -22,8 +23,6 @@ use crate::ui::UiState;
 use crate::ui::i18n::{Key, tr};
 use crate::ui::menu::{MenuId, from_id};
 
-/// Pump wake interval: bounds tooltip/menu refresh latency for periodic work.
-const PUMP_TIMEOUT_MS: u32 = 200;
 /// Display-change bursts coalesce into one update per quiet window.
 const DEBOUNCE: Duration = Duration::from_millis(100);
 
@@ -91,6 +90,27 @@ impl Action {
 /// Whether a display-change burst is due for its single debounced update.
 fn burst_is_due(burst_at: Option<Instant>, now: Instant) -> bool {
     burst_at.is_some_and(|at| now.duration_since(at) >= DEBOUNCE)
+}
+
+/// How long the pump may block: indefinitely when no burst is pending
+/// (input messages wake `QS_ALLINPUT` promptly), else the time left in
+/// the debounce quiet window; zero once the burst is due.
+fn pump_timeout_ms(burst_at: Option<Instant>, now: Instant) -> u32 {
+    let Some(at) = burst_at else {
+        return pump::WAIT_INFINITE_MS;
+    };
+    let remaining = DEBOUNCE
+        .checked_sub(now.duration_since(at))
+        .unwrap_or(Duration::ZERO);
+    if remaining.is_zero() {
+        0
+    } else {
+        // `remaining <= DEBOUNCE` (100ms), so the cast cannot truncate;
+        // `max(1)` keeps a sub-millisecond remainder from busy-spinning.
+        u32::try_from(remaining.as_millis())
+            .unwrap_or(u32::MAX)
+            .max(1)
+    }
 }
 
 /// Application runtime state; `tray` drops with `App` (menu handles drop
@@ -175,7 +195,7 @@ impl App {
         ))?);
 
         while !self.should_exit {
-            pump::wait(PUMP_TIMEOUT_MS)?;
+            pump::wait(pump_timeout_ms(self.burst_at, Instant::now()))?;
             // Display/locale bursts coalesce into one refresh below; a
             // locale change re-resolves (and rebuilds if changed) there.
             pump::drain(|event| match event {
@@ -438,5 +458,19 @@ mod tests {
             .checked_sub(DEBOUNCE + Duration::from_millis(1))
             .unwrap_or(now);
         assert!(burst_is_due(Some(old), now));
+    }
+
+    #[test]
+    fn pump_blocks_indefinitely_without_burst() {
+        let now = Instant::now();
+        assert_eq!(pump_timeout_ms(None, now), pump::WAIT_INFINITE_MS);
+        // Fresh burst: within the debounce window, never zero (no spin).
+        let fresh = pump_timeout_ms(Some(now), now);
+        assert!((1..=100).contains(&fresh), "{fresh}");
+        // Due burst: poll once, then refresh below.
+        let old = now
+            .checked_sub(DEBOUNCE + Duration::from_millis(1))
+            .unwrap_or(now);
+        assert_eq!(pump_timeout_ms(Some(old), now), 0);
     }
 }

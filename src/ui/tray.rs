@@ -16,6 +16,8 @@ use crate::ui::tooltip::format_tooltip;
 pub struct TrayWrapper {
     tray: TrayIcon,
     handles: MenuHandles,
+    /// Last tooltip text the shell was given; unchanged text is not re-sent.
+    tooltip: String,
 }
 
 /// Tray build failure (icon creation only; menus are infallible).
@@ -37,14 +39,19 @@ impl TrayWrapper {
     /// Returns [`TrayError`] when the icon cannot be loaded or created.
     pub fn new(state: UiState<'_>) -> Result<Self, TrayError> {
         let handles = build_menu(state);
+        let tooltip = format_tooltip(state);
         let tray = TrayIconBuilder::new()
             .with_icon(Icon::from_resource(1, None).map_err(TrayError::Icon)?)
-            .with_tooltip(format_tooltip(state))
+            .with_tooltip(tooltip.clone())
             .with_menu(Box::new(handles.menu.clone()))
             .with_menu_on_left_click(false)
             .build()
             .map_err(TrayError::Build)?;
-        Ok(Self { tray, handles })
+        Ok(Self {
+            tray,
+            handles,
+            tooltip,
+        })
     }
 
     /// Sync checks in place, rebuilding only when the shape changed
@@ -65,9 +72,16 @@ impl TrayWrapper {
         self.update_tooltip(state);
     }
 
-    fn update_tooltip(&self, state: UiState<'_>) {
-        if let Err(err) = self.tray.set_tooltip(Some(format_tooltip(state))) {
-            tracing::warn!(error = %err, "tray set_tooltip failed");
+    fn update_tooltip(&mut self, state: UiState<'_>) {
+        let text = format_tooltip(state);
+        if text == self.tooltip {
+            return;
         }
+        if let Err(err) = self.tray.set_tooltip(Some(text.clone())) {
+            // Cache stays stale so the next sync retries the send.
+            tracing::warn!(error = %err, "tray set_tooltip failed");
+            return;
+        }
+        self.tooltip = text;
     }
 }

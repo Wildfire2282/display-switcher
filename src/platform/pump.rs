@@ -27,6 +27,9 @@ pub enum PumpEvent {
     Quit,
 }
 
+/// `MsgWaitForMultipleObjectsEx` timeout that blocks until input arrives.
+pub const WAIT_INFINITE_MS: u32 = u32::MAX;
+
 /// [`wait`] failure (`WAIT_FAILED`); callers must not spin-retry on it.
 #[derive(Debug, Error)]
 #[error("message pump wait failed")]

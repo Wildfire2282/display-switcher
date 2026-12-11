@@ -147,55 +147,98 @@ pub fn snapshot() -> Result<(Vec<ConnectedMonitor>, Topology), DisplayError> {
     Ok(derive(&paths))
 }
 
+/// Unique `(source adapter low, high, source id)` triples among active
+/// paths, plus the active-path count. Small-vec dedup: real topologies
+/// are a handful of paths (capped at 1024 in `query_paths`), so no
+/// hash-set allocation per query.
+fn active_sources(paths: &[DISPLAYCONFIG_PATH_INFO]) -> (u32, Vec<(u32, i32, u32)>) {
+    let mut count = 0u32;
+    let mut sources: Vec<(u32, i32, u32)> = Vec::new();
+    for p in paths {
+        if (p.flags & PATH_ACTIVE) != 0 {
+            count += 1;
+            let source = (
+                p.sourceInfo.adapterId.LowPart,
+                p.sourceInfo.adapterId.HighPart,
+                p.sourceInfo.id,
+            );
+            if !sources.contains(&source) {
+                sources.push(source);
+            }
+        }
+    }
+    (count, sources)
+}
+
+/// Live topology from a queried path set alone (no friendly-name
+/// lookups), so cheap no-op checks never pay for monitor names.
+fn topology_of(paths: &[DISPLAYCONFIG_PATH_INFO]) -> Topology {
+    let (active, sources) = active_sources(paths);
+    match active {
+        0 | 1 => Topology::Single,
+        _ if sources.len() <= 1 => Topology::Duplicate,
+        _ => Topology::Extend,
+    }
+}
+
+/// Unique keys of available targets (`connected`) and of active paths
+/// (`active`), in path order. One small-vec pass shared by `derive`
+/// (needs `active`) and the extend no-op check (needs both).
+fn key_sets(paths: &[DISPLAYCONFIG_PATH_INFO]) -> (Vec<MonitorKey>, Vec<MonitorKey>) {
+    let mut connected: Vec<MonitorKey> = Vec::new();
+    let mut active: Vec<MonitorKey> = Vec::new();
+    for p in paths {
+        if p.targetInfo.targetAvailable.as_bool() {
+            let key = monitor_key(p);
+            if !connected.contains(&key) {
+                connected.push(key);
+            }
+        }
+        if (p.flags & PATH_ACTIVE) != 0 {
+            let key = monitor_key(p);
+            if !active.contains(&key) {
+                active.push(key);
+            }
+        }
+    }
+    (connected, active)
+}
+
+/// Whether extend is already live: more than one connected monitor and
+/// every one of them lit.
+fn extend_already_live(paths: &[DISPLAYCONFIG_PATH_INFO]) -> bool {
+    let (connected, active) = key_sets(paths);
+    connected.len() > 1 && connected.iter().all(|key| active.contains(key))
+}
+
 /// Pure derivation half of [`snapshot`]: monitors plus topology from one
 /// queried path set. Split from the query so every dedup/sort/topology
 /// branch is unit-testable without a driver.
 fn derive(paths: &[DISPLAYCONFIG_PATH_INFO]) -> (Vec<ConnectedMonitor>, Topology) {
+    let (_, active_keys) = key_sets(paths);
     // `paths.len()` is known: pre-size instead of regrowing per refresh.
-    let mut monitors = Vec::with_capacity(paths.len());
-    let mut seen = std::collections::HashSet::with_capacity(paths.len());
-    let mut active = 0u32;
-    let mut sources = std::collections::BTreeSet::new();
-
+    // Dedup is a linear scan of `monitors` itself, so no hash set.
+    let mut monitors: Vec<ConnectedMonitor> = Vec::with_capacity(paths.len());
     for p in paths {
-        if (p.flags & PATH_ACTIVE) != 0 {
-            active += 1;
-            sources.insert((
-                p.sourceInfo.adapterId.LowPart,
-                p.sourceInfo.adapterId.HighPart,
-                p.sourceInfo.id,
-            ));
-        }
         if !p.targetInfo.targetAvailable.as_bool() {
             continue;
         }
         let key = monitor_key(p);
-        if !seen.insert(key) {
+        if monitors.iter().any(|m| m.key == key) {
             continue;
         }
-
         // Lazily allocated: EDID usually names the monitor, so most refreshes
         // must not pay for a fallback string per path.
         let name =
             target_friendly_name(p).unwrap_or_else(|| format!("Monitor {}", monitors.len() + 1));
-        let is_active = paths
-            .iter()
-            .any(|other| monitor_key(other) == key && (other.flags & PATH_ACTIVE) != 0);
-
         monitors.push(ConnectedMonitor {
             key,
             name,
-            is_active,
+            is_active: active_keys.contains(&key),
         });
     }
-
     monitors.sort_by_key(|m| m.key);
-    let topology = match active {
-        0 | 1 => Topology::Single,
-        _ if sources.len() <= 1 => Topology::Duplicate,
-        _ => Topology::Extend,
-    };
-    (monitors, topology)
+    (monitors, topology_of(paths))
 }
 
 /// Light up only the `(adapter, target)` key; every other target goes dark.
@@ -349,8 +392,8 @@ pub(crate) fn monitor_at(
 ///
 /// Returns [`DisplayError::ApplyFailed`] when the driver rejects the topology.
 pub fn switch_to_extend() -> Result<(), DisplayError> {
-    let (monitors, _) = snapshot()?;
-    if monitors.len() > 1 && monitors.iter().all(|m| m.is_active) {
+    let (paths, _) = query_paths(QDC_ALL_PATHS)?;
+    if extend_already_live(&paths) {
         return Ok(());
     }
 
@@ -379,7 +422,8 @@ pub fn switch_to_extend() -> Result<(), DisplayError> {
 ///
 /// Returns [`DisplayError::ApplyFailed`] when the driver rejects the topology.
 pub fn switch_to_duplicate() -> Result<(), DisplayError> {
-    match snapshot()?.1 {
+    let (paths, _) = query_paths(QDC_ALL_PATHS)?;
+    match topology_of(&paths) {
         Topology::Duplicate | Topology::Single => Ok(()),
         Topology::Extend => {
             // SAFETY: topology-only call with no path/mode buffers; flags
@@ -618,6 +662,22 @@ mod tests {
         // Two lit targets on distinct sources: span.
         let span = [path(1, 1, true, true, 1, 7), path(1, 2, true, true, 1, 8)];
         assert_eq!(derive(&span).1, Topology::Extend);
+    }
+
+    #[test]
+    fn extend_live_check_dedups_and_requires_all_lit() {
+        // Two connected, both lit (one duplicated path): already live.
+        let both_lit = [
+            path(1, 1, true, true, 1, 7),
+            path(1, 2, true, true, 1, 8),
+            path(1, 2, true, true, 1, 8),
+        ];
+        assert!(extend_already_live(&both_lit));
+        // One dark, a lone monitor, and no paths: not a live extend.
+        let one_dark = [path(1, 1, true, true, 1, 7), path(1, 2, true, false, 1, 8)];
+        assert!(!extend_already_live(&one_dark));
+        assert!(!extend_already_live(&both_lit[..1]));
+        assert!(!extend_already_live(&[]));
     }
 
     #[test]

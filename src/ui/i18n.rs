@@ -12,7 +12,7 @@ use crate::platform::locale::Lang;
 /// [`tr`]; there is no stringly-typed fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Key {
+pub(crate) enum Key {
     /// Refresh Devices menu entry.
     Refresh,
     /// Extend menu entry (verb).
@@ -49,7 +49,7 @@ pub enum Key {
 
 /// Translate `key` for `lang`.
 #[must_use]
-pub fn tr(key: Key, lang: Lang) -> &'static str {
+pub(crate) fn tr(key: Key, lang: Lang) -> &'static str {
     let zh = lang == Lang::Zh;
     match key {
         Key::Refresh => pick(zh, "刷新设备列表", "Refresh Devices"),

@@ -11,9 +11,13 @@
 //!
 //! One-way dependencies: `main` -> `app` -> {`ui`, `domain`} -> `platform`.
 //! `ui` never calls Win32 directly; `domain` never depends on `ui`/`app`.
-// Remaining multiple-crate-version duplicates are baseline-inherent (`syn`
-// 2 via tracing-attributes/windows-implement vs `syn` 3 via serde_derive /
-// thiserror-impl); re-check on dependency bumps with `cargo tree -d`.
+// Baseline-inherent duplicates in the graph this crate builds for Windows:
+// `windows`' proc-macros are on syn 2 while thiserror-impl 2 is on syn 3,
+// and windows-sys (via muda/tray-icon) carries windows-link beside
+// windows-core's. Locked: removing one is a dependency decision, not a
+// code change; re-check with `cargo tree -d` on dependency bumps — a new
+// duplicate in the graph we build is a review failure, not a line to
+// add here.
 #![allow(clippy::multiple_crate_versions)]
 
 /// Kebab-case tool id: mutex name and config/log directory base.
@@ -25,12 +29,17 @@ pub const SINGLE_INSTANCE_ID: &str = "display-switcher-single-instance-v1";
 
 pub mod app;
 pub mod domain;
-pub mod platform;
-pub mod ui;
+pub(crate) mod platform;
+pub(crate) mod ui;
 
 pub use app::{App, RunError};
-pub use platform::SingleInstanceGuard;
-pub use platform::init_logging;
+// Curated re-exports for the binary entry point and the live autostart
+// test: `main` (a separate crate) names these by hand, so they are `pub`
+// with this justification; the rest of `platform`/`ui` stays crate-private.
+pub use platform::autostart::{AutostartState, autostart_state, set_autostart};
+pub use platform::dialog::{show_critical, show_error};
+pub use platform::instance::SingleInstanceGuard;
+pub use platform::logging::init_logging;
 
 #[cfg(test)]
 mod tests {

@@ -11,20 +11,18 @@ use crate::domain::{ConnectedMonitor, Topology};
 use crate::platform::AutostartState;
 use crate::platform::locale::{Lang, LangMode};
 
-pub mod i18n;
-pub mod menu;
+pub(crate) mod i18n;
+pub(crate) mod menu;
 pub(crate) mod text;
-pub mod tooltip;
-pub mod tray;
+pub(crate) mod tooltip;
+pub(crate) mod tray;
 
-pub use menu::{MenuHandles, MenuId, build_menu, from_id};
-pub use tooltip::{TOOLTIP_BUDGET, format_tooltip};
-pub use tray::TrayWrapper;
+pub(crate) use tray::TrayWrapper;
 
 /// Immutable snapshot of everything the UI renders: monitors, autostart
 /// state, session language mode, effective language, and live topology.
 #[derive(Clone, Copy, Debug)]
-pub struct UiState<'a> {
+pub(crate) struct UiState<'a> {
     /// Connected monitors in stable-key order.
     pub monitors: &'a [ConnectedMonitor],
     /// Run-at-login state as last probed.
@@ -40,7 +38,7 @@ pub struct UiState<'a> {
 impl<'a> UiState<'a> {
     /// Bundle a snapshot from its parts.
     #[must_use]
-    pub fn new(
+    pub(crate) fn new(
         monitors: &'a [ConnectedMonitor],
         autostart: &'a AutostartState,
         lang_mode: LangMode,

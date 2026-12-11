@@ -17,7 +17,7 @@ use crate::platform::locale::is_intl_change;
 /// A classified thread-queue message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum PumpEvent {
+pub(crate) enum PumpEvent {
     /// `WM_HOTKEY` with its registration id.
     Hotkey(i32),
     /// `WM_DISPLAYCHANGE` or `WM_DEVICECHANGE`: re-read the topology.
@@ -29,7 +29,7 @@ pub enum PumpEvent {
 }
 
 /// `MsgWaitForMultipleObjectsEx` timeout that blocks until input arrives.
-pub const WAIT_INFINITE_MS: u32 = u32::MAX;
+pub(crate) const WAIT_INFINITE_MS: u32 = u32::MAX;
 
 /// [`wait`] failure (`WAIT_FAILED`); callers must not spin-retry on it.
 #[derive(Debug, Error)]
@@ -41,7 +41,7 @@ pub struct PumpError;
 /// # Errors
 ///
 /// Returns [`PumpError`] when `MsgWaitForMultipleObjectsEx` fails.
-pub fn wait(timeout_ms: u32) -> Result<(), PumpError> {
+pub(crate) fn wait(timeout_ms: u32) -> Result<(), PumpError> {
     // SAFETY: no handles + QS_ALLINPUT waits only for thread-queue input
     // or the timeout.
     let waited =
@@ -57,7 +57,7 @@ pub fn wait(timeout_ms: u32) -> Result<(), PumpError> {
 /// in queue order. Unclassified messages get the standard
 /// translate/dispatch pair here. Returns after `WM_QUIT` (reported once)
 /// or when the queue is empty.
-pub fn drain(mut on_event: impl FnMut(PumpEvent)) {
+pub(crate) fn drain(mut on_event: impl FnMut(PumpEvent)) {
     loop {
         let mut msg = MSG::default();
         // SAFETY: `PeekMessageW` drains with `PM_REMOVE` into a stack-owned

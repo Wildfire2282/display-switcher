@@ -7,7 +7,7 @@ use crate::ui::i18n::{Key, tr};
 use crate::ui::text::truncate_label;
 
 /// Tooltip budget in characters (Win32 tooltip limit is 128; one line, 64 max).
-pub const TOOLTIP_BUDGET: usize = 64;
+pub(crate) const TOOLTIP_BUDGET: usize = 64;
 
 /// Build the tray tooltip: `DisplaySwitcher: <status>` on a single line.
 ///
@@ -16,7 +16,7 @@ pub const TOOLTIP_BUDGET: usize = 64;
 /// matching the snapshot topology; with nothing active only the tool name
 /// remains. Always within [`TOOLTIP_BUDGET`] characters.
 #[must_use]
-pub fn format_tooltip(state: UiState<'_>) -> String {
+pub(crate) fn format_tooltip(state: UiState<'_>) -> String {
     let mut active = state.monitors.iter().filter(|m| m.is_active);
     let Some(first) = active.next() else {
         return crate::TOOL_ID_PASCAL.to_string();

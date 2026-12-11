@@ -28,7 +28,7 @@ pub fn show_error(text: &str) {
 }
 
 /// Warning dialog (warning icon, topmost so a fullscreen app cannot hide it).
-pub fn show_warning(text: &str) {
+pub(crate) fn show_warning(text: &str) {
     show_box(text, MB_OK | MB_ICONWARNING | MB_TOPMOST);
 }
 

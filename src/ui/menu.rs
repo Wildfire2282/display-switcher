@@ -21,47 +21,47 @@ use crate::ui::i18n::{Key, tr};
 use crate::ui::text::{MAX_LABEL_CHARS, truncate_label};
 
 /// Stable menu item ids; unknown ids follow the unknown-id path in `app`.
-pub mod id {
+pub(crate) mod id {
     use crate::domain::MonitorKey;
 
     /// Grayed, non-clickable title.
-    pub const TITLE: &str = "title";
+    pub(crate) const TITLE: &str = "title";
     /// Prefix for per-monitor entries; the remainder is `{adapter_low}:{target_id}`.
-    pub const SINGLE_PREFIX: &str = "single:";
+    pub(crate) const SINGLE_PREFIX: &str = "single:";
     /// Manual refresh after the device group (sleep-resume fallback).
-    pub const REFRESH: &str = "refresh";
+    pub(crate) const REFRESH: &str = "refresh";
     /// Extend across all monitors.
-    pub const EXTEND: &str = "extend";
+    pub(crate) const EXTEND: &str = "extend";
     /// Clone one image onto every monitor (Windows duplicate mode).
-    pub const DUPLICATE: &str = "duplicate";
+    pub(crate) const DUPLICATE: &str = "duplicate";
     /// Run-at-login toggle.
-    pub const AUTOSTART: &str = "autostart";
+    pub(crate) const AUTOSTART: &str = "autostart";
     /// Grayed section header above the monitor list (disabled, never parsed).
-    pub const DEVICES_HEADER: &str = "devices_header";
+    pub(crate) const DEVICES_HEADER: &str = "devices_header";
     /// Language submenu.
-    pub const LANGUAGE: &str = "language";
+    pub(crate) const LANGUAGE: &str = "language";
     /// Follow the system language (session mode).
-    pub const LANG_SYSTEM: &str = "lang_system";
+    pub(crate) const LANG_SYSTEM: &str = "lang_system";
     /// Lock Simplified Chinese for this session.
-    pub const LANG_ZH: &str = "lang_zh";
+    pub(crate) const LANG_ZH: &str = "lang_zh";
     /// Lock English for this session.
-    pub const LANG_EN: &str = "lang_en";
+    pub(crate) const LANG_EN: &str = "lang_en";
     /// Open the release homepage.
-    pub const ABOUT: &str = "about";
+    pub(crate) const ABOUT: &str = "about";
     /// Exit the process (always last).
-    pub const EXIT: &str = "exit";
+    pub(crate) const EXIT: &str = "exit";
 
     /// Build the per-monitor id for a CCD `(adapter, target)` key. Both parts
     /// are encoded: two adapters may report the same target id, and matching
     /// on the target alone can light the wrong monitor.
     #[must_use]
-    pub fn single(key: MonitorKey) -> String {
+    pub(crate) fn single(key: MonitorKey) -> String {
         format!("{SINGLE_PREFIX}{}:{}", key.adapter_low, key.target_id)
     }
 
     /// Parse a per-monitor id back into its `(adapter, target)` key.
     #[must_use]
-    pub fn parse_single(id_str: &str) -> Option<MonitorKey> {
+    pub(crate) fn parse_single(id_str: &str) -> Option<MonitorKey> {
         let rest = id_str.strip_prefix(SINGLE_PREFIX)?;
         let (adapter, target) = rest.split_once(':')?;
         Some(MonitorKey::new(adapter.parse().ok()?, target.parse().ok()?))
@@ -71,7 +71,7 @@ pub mod id {
 /// Parsed menu identity; `app::Action` maps from this (ui owns no semantics).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum MenuId {
+pub(crate) enum MenuId {
     /// Title row (non-clickable; clicks should not reach here).
     Title,
     /// Per-monitor entry with its CCD `(adapter, target)` key.
@@ -98,7 +98,7 @@ pub enum MenuId {
 
 /// Parse a menu-event id; unknown ids yield `None` (see `app` unknown-id path).
 #[must_use]
-pub fn from_id(id_str: &str) -> Option<MenuId> {
+pub(crate) fn from_id(id_str: &str) -> Option<MenuId> {
     if let Some(key) = id::parse_single(id_str) {
         return Some(MenuId::Single(key));
     }
@@ -119,7 +119,7 @@ pub fn from_id(id_str: &str) -> Option<MenuId> {
 
 /// Title row text: `{DisplayName} v{ver}` from the single Cargo source.
 #[must_use]
-pub fn title_text() -> String {
+pub(crate) fn title_text() -> String {
     format!("{} v{}", crate::TOOL_ID_PASCAL, env!("CARGO_PKG_VERSION"))
 }
 
@@ -153,7 +153,7 @@ fn set_enabled(item: &CheckMenuItem, tracked: &mut bool, want: bool) {
     clippy::struct_excessive_bools,
     reason = "each *_checked/*_enabled bool mirrors one menu item's last-sent Win32 state; the items are independent, not modes"
 )]
-pub struct MenuHandles {
+pub(crate) struct MenuHandles {
     /// The menu itself; must stay alive while the tray shows it.
     pub menu: Menu,
     monitor_keys: Vec<(MonitorKey, String)>,
@@ -228,7 +228,7 @@ fn build_monitor_entries(
 /// Panics when muda cannot create a menu item (OS handle exhaustion);
 /// construction has no other failure path by design.
 #[must_use]
-pub fn build_menu(state: UiState<'_>) -> MenuHandles {
+pub(crate) fn build_menu(state: UiState<'_>) -> MenuHandles {
     let UiState {
         monitors,
         autostart,
@@ -366,7 +366,7 @@ impl MenuHandles {
     /// the device shape changed (add/remove/reorder/rename/language/mode) and
     /// the caller must rebuild.
     #[must_use]
-    pub fn sync_state(&mut self, state: UiState<'_>) -> bool {
+    pub(crate) fn sync_state(&mut self, state: UiState<'_>) -> bool {
         let UiState {
             monitors,
             autostart,

@@ -9,11 +9,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 /// Hotkey id for the first monitor slot (Ctrl+Shift+Z).
-pub const HOTKEY_ID_MONITOR_1: i32 = 1;
+pub(crate) const HOTKEY_ID_MONITOR_1: i32 = 1;
 /// Hotkey id for the second monitor slot (Ctrl+Shift+X).
-pub const HOTKEY_ID_MONITOR_2: i32 = 2;
+pub(crate) const HOTKEY_ID_MONITOR_2: i32 = 2;
 /// Hotkey id for extend (Ctrl+Shift+C).
-pub const HOTKEY_ID_EXTEND: i32 = 3;
+pub(crate) const HOTKEY_ID_EXTEND: i32 = 3;
 
 const VK_Z: u32 = 0x5A;
 const VK_X: u32 = 0x58;
@@ -22,7 +22,7 @@ const VK_C: u32 = 0x43;
 /// Hotkey registration failure.
 #[derive(Debug, Error)]
 #[non_exhaustive]
-pub enum HotkeyError {
+pub(crate) enum HotkeyError {
     /// One or more combinations are already taken; each entry carries its own
     /// Win32 error, and `code` repeats the first for programmatic use
     /// (e.g. 1409 `ERROR_HOTKEY_ALREADY_REGISTERED`).
@@ -38,7 +38,7 @@ pub enum HotkeyError {
 /// Meaning of a hotkey id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum HotkeyAction {
+pub(crate) enum HotkeyAction {
     /// Switch to the monitor at this 0-based slot.
     MonitorIndex(usize),
     /// Extend across all monitors.
@@ -47,7 +47,7 @@ pub enum HotkeyAction {
 
 /// Map a hotkey id to its action; unknown ids yield `None`.
 #[must_use]
-pub fn action_for_hotkey(id: i32) -> Option<HotkeyAction> {
+pub(crate) fn action_for_hotkey(id: i32) -> Option<HotkeyAction> {
     match id {
         HOTKEY_ID_MONITOR_1 => Some(HotkeyAction::MonitorIndex(0)),
         HOTKEY_ID_MONITOR_2 => Some(HotkeyAction::MonitorIndex(1)),
@@ -58,7 +58,7 @@ pub fn action_for_hotkey(id: i32) -> Option<HotkeyAction> {
 
 /// Human-readable form of a hotkey id, shown in menus and error dialogs.
 #[must_use]
-pub fn describe_hotkey(id: i32) -> &'static str {
+pub(crate) fn describe_hotkey(id: i32) -> &'static str {
     match id {
         HOTKEY_ID_MONITOR_1 => "Ctrl+Shift+Z",
         HOTKEY_ID_MONITOR_2 => "Ctrl+Shift+X",
@@ -79,7 +79,7 @@ fn win32_code(err: &windows::core::Error) -> i32 {
 
 /// RAII guard: unregisters every held hotkey id on drop.
 #[derive(Debug)]
-pub struct HotkeyGuard {
+pub(crate) struct HotkeyGuard {
     ids: Vec<i32>,
 }
 
@@ -100,7 +100,7 @@ impl Drop for HotkeyGuard {
 /// Returns [`HotkeyError::AlreadyInUse`] listing all taken combinations when
 /// any registration fails; successfully registered ids are released first so
 /// a retry starts clean.
-pub fn register_all() -> Result<HotkeyGuard, HotkeyError> {
+pub(crate) fn register_all() -> Result<HotkeyGuard, HotkeyError> {
     let mut registered = Vec::new();
     let mut failed = Vec::new();
     let mut code = 0;

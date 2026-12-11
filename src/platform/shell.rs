@@ -8,7 +8,7 @@ use std::str::FromStr;
 use thiserror::Error;
 
 /// Release homepage for the About menu entry.
-pub const ABOUT_URL: &str = "https://github.com/Wildfire2282/display-switcher";
+pub(crate) const ABOUT_URL: &str = "https://github.com/Wildfire2282/display-switcher";
 
 /// Hosts this tool is allowed to open in a browser.
 const ALLOWED_HOSTS: &[&str] = &["github.com"];
@@ -16,7 +16,7 @@ const ALLOWED_HOSTS: &[&str] = &["github.com"];
 /// URL parse/validation failure.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 #[non_exhaustive]
-pub enum UrlError {
+pub(crate) enum UrlError {
     /// URL has no `https` scheme (or no parseable scheme at all).
     #[error("unsupported URL scheme (only https is allowed)")]
     UnsupportedScheme,
@@ -34,12 +34,12 @@ pub enum UrlError {
 
 /// Validated `https` URL on an allowlisted host.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Url(String);
+pub(crate) struct Url(String);
 
 impl Url {
     /// Borrow the validated URL string.
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -101,7 +101,7 @@ impl std::fmt::Display for Url {
 ///
 /// Returns [`UrlError::ShellFailed`] with the shell's plain error code
 /// when `ShellExecuteW` reports failure (return `<= 32`).
-pub fn open_url(url: &Url) -> Result<(), UrlError> {
+pub(crate) fn open_url(url: &Url) -> Result<(), UrlError> {
     {
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;

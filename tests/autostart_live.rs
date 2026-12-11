@@ -6,7 +6,7 @@
 //! with an entry enabled it returns immediately rather than overwriting
 //! the real entry's path.
 
-use display_switcher::platform::{AutostartState, autostart_state, set_autostart};
+use display_switcher::{AutostartState, autostart_state, set_autostart};
 
 fn enabled() -> bool {
     std::env::var("RUN_REAL_REGISTRY_TESTS").as_deref() == Ok("1")

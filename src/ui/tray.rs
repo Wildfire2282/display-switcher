@@ -13,7 +13,7 @@ use crate::ui::menu::{MenuHandles, build_menu};
 use crate::ui::tooltip::format_tooltip;
 
 /// Wrapper around `tray-icon`'s `TrayIcon` plus the live menu handles.
-pub struct TrayWrapper {
+pub(crate) struct TrayWrapper {
     tray: TrayIcon,
     handles: MenuHandles,
     /// Last tooltip text the shell was given; unchanged text is not re-sent.
@@ -47,7 +47,7 @@ impl TrayWrapper {
     /// # Errors
     ///
     /// Returns [`TrayError`] when the icon cannot be loaded or created.
-    pub fn new(state: UiState<'_>) -> Result<Self, TrayError> {
+    pub(crate) fn new(state: UiState<'_>) -> Result<Self, TrayError> {
         let handles = build_menu(state);
         let tooltip = format_tooltip(state);
         let tray = TrayIconBuilder::new()
@@ -67,7 +67,7 @@ impl TrayWrapper {
     /// Sync checks in place, rebuilding only when the shape changed
     /// (device add/remove/reorder/rename, language, or mode). The
     /// rebuild decision lives here, next to the handles that bake labels.
-    pub fn sync(&mut self, state: UiState<'_>) {
+    pub(crate) fn sync(&mut self, state: UiState<'_>) {
         if !self.handles.sync_state(state) {
             self.rebuild(state);
         } else {

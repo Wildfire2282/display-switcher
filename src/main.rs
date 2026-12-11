@@ -4,9 +4,7 @@
 // a separate crate root so the allow must repeat here.
 #![allow(clippy::multiple_crate_versions)]
 
-use display_switcher::{
-    App, SingleInstanceGuard, init_logging, platform::show_critical, platform::show_error,
-};
+use display_switcher::{App, SingleInstanceGuard, init_logging, show_critical, show_error};
 use std::process::exit;
 
 fn main() {

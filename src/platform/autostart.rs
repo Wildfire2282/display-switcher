@@ -20,13 +20,13 @@ use windows::Win32::System::Registry::{
 use windows::core::PCWSTR;
 
 /// Registry subkey holding per-user Run entries.
-pub const RUN_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+pub(crate) const RUN_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager StartupApproved subkey: presence of a value whose first byte
 /// is `3` means the user disabled the entry in Task Manager.
 const APPROVED_SUBKEY: &str =
     r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 /// Value name for this tool.
-pub const RUN_VALUE_NAME: &str = "DisplaySwitcher";
+pub(crate) const RUN_VALUE_NAME: &str = "DisplaySwitcher";
 
 /// Autostart backend failure.
 #[derive(Debug, Error)]
@@ -54,7 +54,7 @@ pub enum AutostartState {
 
 /// Current executable path, if determinable.
 #[must_use]
-pub fn get_exe_path() -> Option<PathBuf> {
+pub(crate) fn get_exe_path() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
@@ -309,7 +309,7 @@ pub fn set_autostart(enabled: bool) -> Result<(), AutostartError> {
 ///
 /// Returns [`AutostartError`] when the exe path is unknown, the entry cannot
 /// be read, or the rewrite fails.
-pub fn normalize_autostart_entry() -> Result<bool, AutostartError> {
+pub(crate) fn normalize_autostart_entry() -> Result<bool, AutostartError> {
     let Some(current) = read_run_value()? else {
         return Ok(false);
     };

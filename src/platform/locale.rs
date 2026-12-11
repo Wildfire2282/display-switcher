@@ -11,7 +11,7 @@
 /// UI language: Simplified Chinese on Chinese systems, English otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Lang {
+pub(crate) enum Lang {
     /// Simplified-Chinese locales.
     Zh,
     /// Everything else (Traditional-Chinese locales fall back here, recorded
@@ -23,7 +23,7 @@ impl Lang {
     /// Map a locale name (`"zh-CN"`, `"en-US"`) to a language. Pure and
     /// branch-tested.
     #[must_use]
-    pub fn for_locale(name: &str) -> Self {
+    pub(crate) fn for_locale(name: &str) -> Self {
         let lower = name.to_ascii_lowercase();
         if lower.starts_with("zh") {
             // Explicit script wins: `zh-Hans-HK` is Simplified despite the
@@ -48,7 +48,7 @@ impl Lang {
 /// which [`Lang`] labels render in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
-pub enum LangMode {
+pub(crate) enum LangMode {
     /// Follow the OS locale (startup + `intl` switches).
     #[default]
     System,
@@ -62,7 +62,7 @@ impl LangMode {
     /// Effective UI language: `System` re-reads the OS locale now, explicit
     /// locks bypass it. Never panics.
     #[must_use]
-    pub fn resolve(self) -> Lang {
+    pub(crate) fn resolve(self) -> Lang {
         match self {
             Self::System => system_lang(),
             Self::Zh => Lang::Zh,
@@ -74,7 +74,7 @@ impl LangMode {
 /// Resolve the current OS language. Read failure (empty locale name) falls
 /// back to English and the caller logs; never panics.
 #[must_use]
-pub fn system_lang() -> Lang {
+pub(crate) fn system_lang() -> Lang {
     Lang::for_locale(&system_locale_name())
 }
 
@@ -103,7 +103,7 @@ fn system_locale_name() -> String {
 /// Compares the NUL-terminated wide section name case-sensitively (`"intl"`);
 /// any other section (or a null pointer) leaves the language alone.
 #[must_use]
-pub fn is_intl_change(lparam: windows::Win32::Foundation::LPARAM) -> bool {
+pub(crate) fn is_intl_change(lparam: windows::Win32::Foundation::LPARAM) -> bool {
     if lparam.0 == 0 {
         return false;
     }

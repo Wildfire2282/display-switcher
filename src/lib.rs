@@ -6,8 +6,7 @@
 //!
 //! - `app` — runtime state, `Action` dispatch, message pump
 //! - `domain` — CCD display topology (pure business logic, no UI)
-//! - `hotkey` — global hotkeys mapped into [`app::Action`]
-//! - `platform` — Windows wrappers (instance, autostart, dialog, shell)
+//! - `platform` — Windows wrappers (hotkeys, instance, autostart, dialog, shell, logging, CCD)
 //! - `ui` — tray icon, menu, tooltip
 //!
 //! One-way dependencies: `main` -> `app` -> {`ui`, `domain`} -> `platform`.
@@ -26,12 +25,12 @@ pub const SINGLE_INSTANCE_ID: &str = "display-switcher-single-instance-v1";
 
 pub mod app;
 pub mod domain;
-pub mod hotkey;
 pub mod platform;
 pub mod ui;
 
 pub use app::{App, RunError};
 pub use platform::SingleInstanceGuard;
+pub use platform::init_logging;
 
 #[cfg(test)]
 mod tests {

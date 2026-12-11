@@ -5,8 +5,10 @@
 pub mod autostart;
 pub(crate) mod ccd;
 pub mod dialog;
+pub mod hotkey;
 pub mod instance;
 pub mod locale;
+pub(crate) mod logging;
 pub mod pump;
 pub mod shell;
 pub use autostart::{
@@ -16,5 +18,6 @@ pub use autostart::{
 pub use dialog::{show_critical, show_error, show_warning};
 pub use instance::{InstanceError, SingleInstanceGuard};
 pub use locale::{Lang, LangMode, is_intl_change, system_lang};
+pub use logging::init_logging;
 pub use pump::{PumpError, PumpEvent};
 pub use shell::{ABOUT_URL, Url, UrlError, open_url};

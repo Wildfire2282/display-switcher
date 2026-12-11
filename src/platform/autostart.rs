@@ -326,4 +326,3 @@ pub fn normalize_autostart_entry() -> Result<bool, AutostartError> {
 }
 #[cfg(test)]
 mod tests;
-

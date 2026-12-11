@@ -40,4 +40,3 @@ pub fn format_tooltip(state: UiState<'_>) -> String {
 }
 #[cfg(test)]
 mod tests;
-

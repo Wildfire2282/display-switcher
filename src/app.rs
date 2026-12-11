@@ -14,6 +14,7 @@ use crate::domain::{
     ConnectedMonitor, DisplayBackend, DisplayError, MonitorKey, Topology, monitor_at,
 };
 use crate::platform::ccd::CcdBackend;
+use crate::platform::hotkey::{self, HotkeyAction, HotkeyGuard};
 use crate::platform::{
     ABOUT_URL, AutostartState, Lang, LangMode, Url, UrlError, autostart_state,
     normalize_autostart_entry, open_url,

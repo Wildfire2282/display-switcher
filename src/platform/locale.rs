@@ -14,8 +14,8 @@
 pub(crate) enum Lang {
     /// Simplified-Chinese locales.
     Zh,
-    /// Everything else (Traditional-Chinese locales fall back here, recorded
-    /// in SPEC: untranslated).
+    /// Everything else (Traditional-Chinese locales fall back here:
+    /// untranslated, see crate docs).
     En,
 }
 
@@ -143,7 +143,7 @@ mod tests {
         // Explicit Simplified script beats a Traditional region suffix.
         assert_eq!(Lang::for_locale("zh-Hans-HK"), Lang::Zh);
         assert_eq!(Lang::for_locale("zh-Hans"), Lang::Zh);
-        // Traditional falls back to English (untranslated, see SPEC).
+        // Traditional falls back to English (untranslated; see crate docs).
         for name in ["zh-HK", "zh-TW", "zh-MO", "zh-Hant", "zh-Hant-HK"] {
             assert_eq!(Lang::for_locale(name), Lang::En, "{name}");
         }

@@ -206,11 +206,14 @@ fn approved_first_byte() -> Result<Option<u8>, AutostartError> {
             Some(&mut len),
         )
     };
-    if status == ERROR_FILE_NOT_FOUND || len == 0 {
+    if status == ERROR_FILE_NOT_FOUND {
         return Ok(None);
     }
     if status != ERROR_SUCCESS {
         return Err(registry_err(status));
+    }
+    if len == 0 {
+        return Ok(None);
     }
     let mut buf = vec![0u8; len as usize];
     // SAFETY: buffer sized from the probe and outlives the call.

@@ -2,11 +2,10 @@
 //!
 //! Shape (top-down): grayed title `{DisplayName} v{ver}` → separator →
 //! device group (grayed header + monitors) → separator → mode group
-//! (复制 + 扩展) → separator → fixed tail (Refresh Devices → autostart →
-//! language submenu → About → Exit last, no separators inside the tail).
-//! Empty device lists omit the header and the mode-group separator. Only
-//! `menu::id` constants and [`from_id`] live here; business meaning belongs
-//! to [`crate::app::Action`].
+//! (复制 + 扩展) → separator → Refresh Devices → autostart → language
+//! submenu → separator → About → Exit last. Empty device lists omit the
+//! header and the mode-group separator. Only `menu::id` constants and
+//! [`from_id`] live here; business meaning belongs to [`crate::app::Action`].
 
 use muda::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 

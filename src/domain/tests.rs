@@ -86,6 +86,9 @@ fn derive_classifies_topology() {
     // Two lit targets on distinct sources: span.
     let span = [path(1, 1, true, true, 1, 7), path(1, 2, true, true, 1, 8)];
     assert_eq!(derive(&span).1, Topology::Extend);
+    // Duplicate path records for the same target are still one lit monitor.
+    let dup_path = [path(1, 1, true, true, 1, 7), path(1, 1, true, true, 1, 7)];
+    assert_eq!(derive(&dup_path).1, Topology::Single);
 }
 
 #[test]
@@ -97,6 +100,9 @@ fn extend_live_check_dedups_and_requires_all_lit() {
         path(1, 2, true, true, 1, 8),
     ];
     assert!(extend_already_live(&both_lit));
+    // Duplicate output lights both monitors but shares one source: not extend.
+    let cloned = [path(1, 1, true, true, 1, 7), path(1, 2, true, true, 1, 7)];
+    assert!(!extend_already_live(&cloned));
     // One dark, a lone monitor, and no paths: not a live extend.
     let one_dark = [path(1, 1, true, true, 1, 7), path(1, 2, true, false, 1, 8)];
     assert!(!extend_already_live(&one_dark));

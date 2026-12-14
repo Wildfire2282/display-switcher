@@ -159,8 +159,8 @@ pub trait DisplayBackend {
     /// [`DisplayError::ApplyFailed`] when the driver rejects the topology.
     fn switch_to_single(&mut self, target: MonitorKey) -> Result<(), DisplayError>;
 
-    /// Extend the desktop across every connected monitor. No-op when
-    /// everything is already active.
+    /// Extend the desktop across every connected monitor. No-op when every
+    /// connected monitor is already lit on its own source.
     ///
     /// # Errors
     ///
@@ -169,7 +169,7 @@ pub trait DisplayBackend {
     fn switch_to_extend(&mut self) -> Result<(), DisplayError>;
 
     /// Clone one image onto every connected monitor. No-op when already
-    /// cloning, or on a single lit target (nothing to clone onto).
+    /// cloning, or on fewer than two lit targets (nothing to clone onto).
     ///
     /// # Errors
     ///
@@ -193,29 +193,32 @@ pub fn monitor_at(monitors: &[ConnectedMonitor], index: usize) -> Result<Monitor
         .ok_or_else(|| DisplayError::IndexNotFound(index.saturating_add(1)))
 }
 
-/// Unique `(source adapter low, high, source id)` triples among active
-/// paths, plus the active-path count. Small-vec dedup: real topologies
-/// are a handful of paths (capped at 1024 in the backend query), so no
-/// hash-set allocation per query.
-fn active_sources(paths: &[PathRecord]) -> (u32, Vec<(u32, i32, u32)>) {
-    let mut count = 0u32;
+/// Unique active target keys and unique `(source adapter low, high, source id)`
+/// triples among active paths. Small-vec dedup: real topologies are a handful
+/// of paths (capped at 1024 in the backend query), so no hash-set allocation
+/// per query. Duplicate path records for one target are one lit monitor.
+fn active_summary(paths: &[PathRecord]) -> (usize, Vec<(u32, i32, u32)>) {
+    let mut keys: Vec<MonitorKey> = Vec::new();
     let mut sources: Vec<(u32, i32, u32)> = Vec::new();
     for p in paths {
-        if p.active {
-            count += 1;
-            if !sources.contains(&p.source) {
-                sources.push(p.source);
-            }
+        if !p.active {
+            continue;
+        }
+        if !keys.contains(&p.key) {
+            keys.push(p.key);
+        }
+        if !sources.contains(&p.source) {
+            sources.push(p.source);
         }
     }
-    (count, sources)
+    (keys.len(), sources)
 }
 
 /// Live topology from a queried path set alone (no friendly-name
 /// lookups), so cheap no-op checks never pay for monitor names.
 #[must_use]
 pub fn topology_of(paths: &[PathRecord]) -> Topology {
-    let (active, sources) = active_sources(paths);
+    let (active, sources) = active_summary(paths);
     match active {
         0 | 1 => Topology::Single,
         _ if sources.len() <= 1 => Topology::Duplicate,
@@ -240,12 +243,17 @@ fn key_sets(paths: &[PathRecord]) -> (Vec<MonitorKey>, Vec<MonitorKey>) {
     (connected, active)
 }
 
-/// Whether extend is already live: more than one connected monitor and
-/// every one of them lit.
+/// Whether extend is already live: more than one connected monitor, every
+/// one of them lit, and each lit target on its own source. Duplicate output
+/// also lights every monitor, so lit targets alone are not enough.
 #[must_use]
 pub fn extend_already_live(paths: &[PathRecord]) -> bool {
     let (connected, active) = key_sets(paths);
-    connected.len() > 1 && connected.iter().all(|key| active.contains(key))
+    let (active_count, sources) = active_summary(paths);
+    connected.len() > 1
+        && active_count == connected.len()
+        && connected.iter().all(|key| active.contains(key))
+        && sources.len() == connected.len()
 }
 
 /// Monitors plus topology from one queried path set. Split from the query

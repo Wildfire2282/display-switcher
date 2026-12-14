@@ -108,10 +108,13 @@ impl DisplayBackend for CcdBackend {
         // Pin the source mode to the target's native resolution at origin (0,0)
         // when one is known. Unknown resolution keeps the existing source mode
         // instead of inventing a fabricated one.
+        let source_adapter = paths[chosen_idx].sourceInfo.adapterId;
+        let source_id = paths[chosen_idx].sourceInfo.id;
         if let Some((width, height)) = target_resolution(&paths[chosen_idx], &modes) {
             let src_idx = match modes.iter().position(|m| {
                 m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE
-                    && m.id == paths[chosen_idx].sourceInfo.id
+                    && m.adapterId == source_adapter
+                    && m.id == source_id
             }) {
                 Some(idx) => {
                     // `infoType` was just checked to be SOURCE, so the mode slot
@@ -125,8 +128,8 @@ impl DisplayBackend for CcdBackend {
                 None => {
                     let mut src_mode = DISPLAYCONFIG_MODE_INFO {
                         infoType: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
-                        adapterId: paths[chosen_idx].sourceInfo.adapterId,
-                        id: paths[chosen_idx].sourceInfo.id,
+                        adapterId: source_adapter,
+                        id: source_id,
                         ..Default::default()
                     };
                     // `infoType` is SOURCE, so the mode slot holds `sourceMode`.
@@ -148,17 +151,21 @@ impl DisplayBackend for CcdBackend {
         }
 
         // Repair a dangling target-mode index from the preferred EDID mode.
+        let target_adapter = paths[chosen_idx].targetInfo.adapterId;
+        let target_id = paths[chosen_idx].targetInfo.id;
         // SAFETY: reads the mode-index slot the CCD API maintains.
         let target_mode_idx =
             unsafe { paths[chosen_idx].targetInfo.Anonymous.modeInfoIdx } as usize;
-        if (target_mode_idx >= modes.len()
-            || modes[target_mode_idx].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_TARGET)
-            && let Some(pref) = target_preferred_info(&paths[chosen_idx])
-        {
+        let target_mode_valid = modes.get(target_mode_idx).is_some_and(|m| {
+            m.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_TARGET
+                && m.adapterId == target_adapter
+                && m.id == target_id
+        });
+        if !target_mode_valid && let Some(pref) = target_preferred_info(&paths[chosen_idx]) {
             let mut target_mode = DISPLAYCONFIG_MODE_INFO {
                 infoType: DISPLAYCONFIG_MODE_INFO_TYPE_TARGET,
-                adapterId: paths[chosen_idx].targetInfo.adapterId,
-                id: paths[chosen_idx].targetInfo.id,
+                adapterId: target_adapter,
+                id: target_id,
                 ..Default::default()
             };
             // `infoType` is TARGET, so the mode slot holds `targetMode`.
@@ -375,7 +382,10 @@ fn source_resolution(
     // bounds-checked via `get`.
     let idx = unsafe { path.sourceInfo.Anonymous.modeInfoIdx } as usize;
     let mode = modes.get(idx)?;
-    if mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE {
+    if mode.infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE
+        || mode.adapterId != path.sourceInfo.adapterId
+        || mode.id != path.sourceInfo.id
+    {
         return None;
     }
     // SAFETY: `infoType` was just checked to be SOURCE, so the slot holds a
